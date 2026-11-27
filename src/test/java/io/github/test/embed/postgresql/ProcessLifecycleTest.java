@@ -16,6 +16,7 @@ import java.util.stream.Stream;
 
 import static io.github.test.embed.postgresql.util.SocketUtil.findFreePort;
 import static org.junit.Assert.*;
+import static org.junit.Assume.assumeTrue;
 
 /**
  * @author AI
@@ -23,6 +24,30 @@ import static org.junit.Assert.*;
 public class ProcessLifecycleTest {
     @Rule
     public TemporaryFolder temporary = new TemporaryFolder ();
+
+    @Test
+    public void existingInstallationStartsAndStopsWithoutDownloadingOrExtraction () throws Exception {
+        String configured = System.getProperty ("PG_ROOT");
+        assumeTrue (configured != null && !configured.isBlank ());
+        Path installation = Path.of (configured).toAbsolutePath ().normalize ();
+        Path downloads = temporary.getRoot ().toPath ().resolve ("downloads");
+        RuntimeConfig runtime = RuntimeConfig.builder ().binariesDirectory (installation).downloadDirectory (downloads).build ();
+        PostgresConfig config = new PostgresConfig (PostgreSQLVersion.Main.PRODUCTION, new AbstractPostgresConfig.Net ("localhost", findFreePort ()), new AbstractPostgresConfig.Storage ("test"),
+                                                    new AbstractPostgresConfig.Timeout (15000), new AbstractPostgresConfig.Credentials ("user", "password"), Command.PgCtl,
+                                                    AbstractPostgresConfig.DEFAULT_STOP_TIMEOUT);
+        config.getAdditionalInitDbParams ().addAll (List.of ("-E", "SQL_ASCII", "--locale=C"));
+        long pid;
+        try (PostgresProcess server = PostgresProcess.start (config, runtime)) {
+            pid = server.getProcessId ();
+            assertTrue (server.isProcessReady ());
+            Path executable = Path.of (ProcessHandle.of (pid).orElseThrow ().info ().command ().orElseThrow ());
+            String name = System.getProperty ("os.name").startsWith ("Windows") ? "postgres.exe" : "postgres";
+            assertTrue (Files.isSameFile (installation.resolve ("bin/" + name), executable));
+        }
+        assertFalse (ProcessHandle.of (pid).map (ProcessHandle::isAlive).orElse (false));
+        assertTrue (Files.isDirectory (installation));
+        assertFalse (Files.exists (downloads));
+    }
 
     @Test
     public void failedInitdbReleasesTemporaryFiles () throws Exception {

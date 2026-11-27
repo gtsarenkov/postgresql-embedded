@@ -64,7 +64,30 @@ Use `downloadConfig` and `progressListener` on that builder to customize downloa
 Start a configured server with `PostgresProcess.start(config, runtime)`.
 The generic starter/executable hierarchy and the implementations inside Flapdoodle packages have been removed.
 By default, temporary binaries stay available until the server and its helper commands have all stopped, then are removed.
-Enable `cacheBinaries(true)` for a reusable installation; Inventory fixtures retain their configured cache directories.
+Enable `cacheBinaries(true)` to cache automatically extracted installations.
+
+### Use an existing PostgreSQL installation
+
+To skip downloading and extracting a distribution, point the runtime at the installation root containing `bin`, `lib` and `share`:
+
+```java
+RuntimeConfig runtime = RuntimeConfig.builder()
+    .binariesDirectory(Path.of("/path/to/pgsql"))
+    .cacheBinaries(true)
+    .build();
+```
+
+`binariesDirectory` is the only location setting for binaries.
+A complete installation is reused in place, without downloading or extracting. Lookup order is `pgsql-<version>/pgsql`, `pgsql`, then the configured directory itself.
+If no complete installation exists, the library downloads and extracts the requested distribution.
+`cacheBinaries(true)` retains newly extracted binaries for later runs; `false` removes newly created temporary binaries after their last command stops.
+Existing installations are reused and preserved with either cache setting.
+The version in `PostgresConfig` selects the versioned cache and archive. A direct installation uses its installed server version.
+`EmbeddedPostgres.cachedRuntimeConfig(path)` provides the equivalent configuration for the convenience facade.
+Database data and log locations remain independent of the installation directory.
+
+Inventory fixtures use `<ROOT_PROJECT>/../ExternalTools/src/postgres/pgsql` by default. Override the path with the JVM system property `PG_ROOT`.
+Gradle forwards `-DPG_ROOT=...` to test JVMs; relative overrides are resolved against the Gradle root project.
 
 ## Howto
 

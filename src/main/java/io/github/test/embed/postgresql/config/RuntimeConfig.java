@@ -95,6 +95,9 @@ public final class RuntimeConfig {
             return this;
         }
 
+        /**
+         * Retains newly extracted binaries for reuse. Pre-existing binaries are always preserved.
+         */
         public Builder cacheBinaries (boolean value) {
             cacheBinaries = value;
             return this;
