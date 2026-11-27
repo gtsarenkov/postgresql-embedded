@@ -1,11 +1,8 @@
 package io.github.test.embed.postgresql;
 
-import de.flapdoodle.embed.process.config.RuntimeConfig;
-import de.flapdoodle.embed.process.store.PostgresArtifactStoreBuilder;
 import io.github.test.embed.postgresql.config.AbstractPostgresConfig;
 import io.github.test.embed.postgresql.config.PostgresConfig;
-import io.github.test.embed.postgresql.config.PostgresDownloadConfigBuilder;
-import io.github.test.embed.postgresql.config.RuntimeConfigBuilder;
+import io.github.test.embed.postgresql.config.RuntimeConfig;
 
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -24,15 +21,7 @@ public class PostgresqlService {
     private Connection conn;
 
     public void start() throws Exception {
-        RuntimeConfig runtimeConfig = new RuntimeConfigBuilder()
-                .defaults(Command.Postgres)
-                .artifactStore(new PostgresArtifactStoreBuilder()
-                        .defaults(Command.Postgres).build(builder -> builder
-                        .downloadConfig(new PostgresDownloadConfigBuilder()
-                                .defaultsForCommand(Command.Postgres).build()
-                        ).build())
-                ).build();
-        PostgresStarter<PostgresExecutable, PostgresProcess> runtime = PostgresStarter.getInstance(runtimeConfig);
+        RuntimeConfig runtimeConfig = RuntimeConfig.builder().build();
         final PostgresConfig config = new PostgresConfig(PRODUCTION,
             new AbstractPostgresConfig.Net("localhost", findFreePort()),
             new AbstractPostgresConfig.Storage("test"),
@@ -45,8 +34,7 @@ public class PostgresqlService {
                 "--lc-collate=C",
                 "--lc-ctype=C"
         ));
-        PostgresExecutable exec = runtime.prepare(config);
-        process = exec.start();
+        process = PostgresProcess.start(config, runtimeConfig);
         String url = format("jdbc:postgresql://%s:%s/%s?user=%s&password=%s",
                 config.net().host(),
                 config.net().port(),

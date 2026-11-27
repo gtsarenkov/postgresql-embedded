@@ -2,7 +2,7 @@ package io.github.test.embed.postgresql;
 
 import io.github.test.embed.postgresql.config.AbstractPostgresConfig;
 import io.github.test.embed.postgresql.config.PostgresConfig;
-import io.github.test.embed.postgresql.config.RuntimeConfigBuilder;
+import io.github.test.embed.postgresql.config.RuntimeConfig;
 import io.github.test.embed.postgresql.distribution.PostgreSQLVersion;
 import org.junit.After;
 import org.junit.Before;
@@ -14,11 +14,10 @@ import java.sql.Statement;
 
 import static io.github.test.embed.postgresql.util.SocketUtil.findFreePort;
 import static java.lang.String.format;
-import static java.lang.Thread.sleep;
 import static java.util.Arrays.asList;
+import static org.hamcrest.core.Is.is;
 import static org.hamcrest.CoreMatchers.not;
 import static org.hamcrest.CoreMatchers.nullValue;
-import static org.hamcrest.core.Is.is;
 import static org.junit.Assert.assertThat;
 
 public class TestPostgresWithPgCtl {
@@ -28,8 +27,7 @@ public class TestPostgresWithPgCtl {
 
     @Before
     public void setUp() throws Exception {
-        PostgresStarter<PostgresExecutable, PostgresProcess> runtime = PostgresStarter.getInstance(
-                new RuntimeConfigBuilder().defaults(Command.PgCtl).build());
+        RuntimeConfig runtimeConfig = RuntimeConfig.builder().build();
         final PostgresConfig config = new PostgresConfig(PostgreSQLVersion.Main.PRODUCTION,
             new AbstractPostgresConfig.Net("localhost", findFreePort()),
             new AbstractPostgresConfig.Storage("test"),
@@ -42,9 +40,8 @@ public class TestPostgresWithPgCtl {
                 "--lc-collate=C",
                 "--lc-ctype=C"
         ));
-        PostgresExecutable exec = runtime.prepare(config);
-        process = exec.start();
-        sleep(2000);
+        config.getAdditionalPostgresParams().addAll(asList("-c", "log_line_prefix=\"\"%m [%v]\"\"", "-c", "max_connections=23"));
+        process = PostgresProcess.start(config, runtimeConfig);
         String url = format("jdbc:postgresql://%s:%s/%s?user=%s&password=%s",
                 config.net().host(),
                 config.net().port(),
@@ -57,13 +54,21 @@ public class TestPostgresWithPgCtl {
 
     @After
     public void tearDown() throws Exception {
-        conn.close();
-        process.stop();
+        if (conn != null) conn.close();
+        if (process != null) {
+            long serverPid = process.getProcessId();
+            process.stop();
+            org.junit.Assert.assertFalse(ProcessHandle.of(serverPid).map(ProcessHandle::isAlive).orElse(false));
+        }
     }
 
     @Test
     public void testPostgres() throws Exception {
         assertThat(conn, not(nullValue()));
+        try (java.sql.ResultSet settings = conn.createStatement().executeQuery("SHOW log_line_prefix")) {
+            org.junit.Assert.assertTrue(settings.next());
+            org.junit.Assert.assertEquals("%m [%v]", settings.getString(1));
+        }
         assertThat(conn.createStatement().execute("CREATE TABLE films (code char(5));"), is(false));
         assertThat(conn.createStatement().execute("INSERT INTO films VALUES ('movie');"), is(false));
         final Statement statement = conn.createStatement();

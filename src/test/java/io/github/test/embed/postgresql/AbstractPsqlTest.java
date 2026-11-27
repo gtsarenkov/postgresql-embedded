@@ -2,6 +2,7 @@ package io.github.test.embed.postgresql;
 
 import io.github.test.embed.postgresql.config.AbstractPostgresConfig;
 import io.github.test.embed.postgresql.config.PostgresConfig;
+import io.github.test.embed.postgresql.config.RuntimeConfig;
 import org.junit.After;
 import org.junit.Before;
 
@@ -22,7 +23,7 @@ public abstract class AbstractPsqlTest {
 
     @Before
     public void setUp() throws Exception {
-        PostgresStarter<PostgresExecutable, PostgresProcess> runtime = PostgresStarter.getDefaultInstance();
+        RuntimeConfig runtimeConfig = RuntimeConfig.builder().build();
         final PostgresConfig config = new PostgresConfig(PRODUCTION,
             new AbstractPostgresConfig.Net("localhost", findFreePort()),
             new AbstractPostgresConfig.Storage("test"),
@@ -36,8 +37,7 @@ public abstract class AbstractPsqlTest {
                 "--lc-collate=C",
                 "--lc-ctype=C"
         ));
-        PostgresExecutable exec = runtime.prepare(config);
-        process = exec.start();
+        process = PostgresProcess.start(config, runtimeConfig);
         String url = format("jdbc:postgresql://%s:%s/%s?user=%s&password=%s",
                 config.net().host(),
                 config.net().port(),

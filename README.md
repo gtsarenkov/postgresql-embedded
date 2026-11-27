@@ -7,13 +7,13 @@ Embedded PostgreSQL server provides a platform neutral way for running postgres 
 This library is based on [Flapdoodle OSS's embed process](https://github.com/flapdoodle-oss/de.flapdoodle.embed.process).
 
 ## Motivation of the fork
-This fork has been created to adopt project under Windows environment and keep it more or less use of latest [Flapdoodle OSS's embed process](https://github.com/flapdoodle-oss/de.flapdoodle.embed.process). Version 3.0.1 is used as of 14.12.2020.
+This fork has been created to adopt project under Windows environment and keep it more or less use of latest [Flapdoodle OSS's embed process](https://github.com/flapdoodle-oss/de.flapdoodle.embed.process). This version uses `de.flapdoodle.embed:de.flapdoodle.embed.process:5.0.0` and requires Java 21.
 
 The refactorings of the library was not backwards compatible, thus breaking changes introduced in this project as well.
 
 ## Gradle build
 Use gradle to make Jar out of this repository. Maven's pom.xml is not updated (at least now).
-Version is extended with snapshot suffix but there is not binary distribution available. To use any project you need to compile it.
+The artifact version is `5.0.0`. Build it locally before using it; this change does not publish a binary distribution.
 
 This fork uses the Java package `io.github.test.embed.postgresql` and the artifact coordinates
 `io.github.test.embed:postgresql-embedded`. Build the artifact locally before using the dependency examples below.
@@ -46,15 +46,25 @@ Add the following dependency to your pom.xml:
 <dependency>
     <groupId>io.github.test.embed</groupId>
     <artifactId>postgresql-embedded</artifactId>
-    <version>3.2.9-SNAPSHOT</version>
+    <version>5.0.0</version>
 </dependency>
 ```
 ### Gradle
 
 Add a line to build.gradle:
 ```groovy
-testImplementation 'io.github.test.embed:postgresql-embedded:3.2.9-SNAPSHOT'
+testImplementation 'io.github.test.embed:postgresql-embedded:5.0.0'
 ```
+
+## Flapdoodle 5 migration
+
+Runtime settings now use `io.github.test.embed.postgresql.config.RuntimeConfig`.
+Configure cached binaries with `RuntimeConfig.builder().binariesDirectory(path).cacheBinaries(true).build()`.
+Use `downloadConfig` and `progressListener` on that builder to customize downloads.
+Start a configured server with `PostgresProcess.start(config, runtime)`.
+The generic starter/executable hierarchy and the implementations inside Flapdoodle packages have been removed.
+By default, temporary binaries stay available until the server and its helper commands have all stopped, then are removed.
+Enable `cacheBinaries(true)` for a reusable installation; Inventory fixtures retain their configured cache directories.
 
 ## Howto
 
@@ -103,7 +113,7 @@ statement (in Java >= 7) to have it automatically stopped.
 You can specify the cached artifact store to avoid archives downloading and extraction (in case if a directory remains on every run).
 ```java
 final EmbeddedPostgres postgres = new EmbeddedPostgres();
-postgres.start(cachedRuntimeConfig("/path/to/my/extracted/postgres"));
+postgres.start(cachedRuntimeConfig(Path.of("/path/to/my/extracted/postgres")));
 ```
 
 ### How to configure logging
@@ -128,7 +138,7 @@ log4j.throwableRenderer=org.apache.log4j.EnhancedThrowableRenderer
 
 ### How to use your custom version of PostgreSQL
 
-Pass the required `IVersion` interface implementation as a first argument of the `EmbeddedPostgres` object:
+Pass the required `de.flapdoodle.embed.process.distribution.Version` interface implementation as a first argument of the `EmbeddedPostgres` object:
 
 ```java
 final EmbeddedPostgres postgres = new EmbeddedPostgres(() -> (IS_OS_WINDOWS) ? "9.6.2-2" : "9.6.2-1");
@@ -138,7 +148,7 @@ final EmbeddedPostgres postgres = new EmbeddedPostgres(() -> (IS_OS_WINDOWS) ? "
 * A lot of issues have been reported for this library under Windows. Please try to use the suggested way of start up and use
 the cached artifact storage (to avoid extraction of the archive as extraction is extremely slow under Windows):
 ```java
-postgres.start(cachedRuntimeConfig("C:\\Users\\vasya\\pgembedded-installation"));
+postgres.start(cachedRuntimeConfig(Path.of("C:\\Users\\vasya\\pgembedded-installation")));
 ```
 
 * PostgreSQL server is known to not start under the privileged user (which means you cannot start it under root/Administrator of your system):
@@ -150,6 +160,6 @@ postgres.start(cachedRuntimeConfig("C:\\Users\\vasya\\pgembedded-installation"))
 
 ### Supported Versions
 
-* 12.2, 11.7: on Mac OS X and Windows 64 bit
-* 10.12, 9.6.17, 9.5.21: on Linux, Windows, Mac OS X
+* 19.0, 18.7, 17.12, 16.16, 15.20: on Mac OS X and Windows 64 bit
+* `PRODUCTION` selects 18.7. Older versions remain deprecated aliases.
 * any custom version

@@ -1,12 +1,8 @@
 package io.github.test.embed.postgresql;
 
-import de.flapdoodle.embed.process.config.RuntimeConfig;
-import de.flapdoodle.embed.process.io.progress.LoggingProgressListener;
-import de.flapdoodle.embed.process.store.NonCachedPostgresArtifactStoreBuilder;
 import io.github.test.embed.postgresql.config.AbstractPostgresConfig;
 import io.github.test.embed.postgresql.config.PostgresConfig;
-import io.github.test.embed.postgresql.config.PostgresDownloadConfigBuilder;
-import io.github.test.embed.postgresql.config.RuntimeConfigBuilder;
+import io.github.test.embed.postgresql.config.RuntimeConfig;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -16,19 +12,19 @@ import java.sql.DriverManager;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Objects;
 import java.util.logging.Handler;
 import java.util.logging.Level;
-import java.util.logging.LogRecord;
 import java.util.logging.Logger;
+import java.util.logging.LogRecord;
+import java.util.Objects;
 
 import static io.github.test.embed.postgresql.distribution.PostgreSQLVersion.Main.PRODUCTION;
 import static io.github.test.embed.postgresql.util.SocketUtil.findFreePort;
 import static java.lang.String.format;
 import static java.util.Arrays.asList;
+import static org.hamcrest.core.Is.is;
 import static org.hamcrest.CoreMatchers.not;
 import static org.hamcrest.CoreMatchers.nullValue;
-import static org.hamcrest.core.Is.is;
 import static org.junit.Assert.assertThat;
 
 public class TestPostgresStarter {
@@ -45,7 +41,6 @@ public class TestPostgresStarter {
         // turns off the default functionality of unzipping on every run.
         RuntimeConfig runtimeConfig = buildRuntimeConfig();
 
-        PostgresStarter<PostgresExecutable, PostgresProcess> runtime = PostgresStarter.getInstance(runtimeConfig);
         final PostgresConfig config = new PostgresConfig(PRODUCTION,
             new AbstractPostgresConfig.Net("localhost", findFreePort()),
             new AbstractPostgresConfig.Storage("test"),
@@ -59,8 +54,7 @@ public class TestPostgresStarter {
                 "--lc-ctype=C"
         ));
 
-        PostgresExecutable exec = runtime.prepare(config);
-        process = exec.start();
+        process = PostgresProcess.start(config, runtimeConfig);
         String url = format("jdbc:postgresql://%s:%s/%s?user=%s&password=%s",
                 config.net().host(),
                 config.net().port(),
@@ -72,22 +66,13 @@ public class TestPostgresStarter {
     }
 
     protected RuntimeConfig buildRuntimeConfig() {
-        return new RuntimeConfigBuilder()
-                .defaults(Command.Postgres)
-                .artifactStore(new NonCachedPostgresArtifactStoreBuilder()
-                        .defaults(Command.Postgres).build(builder -> builder
-                        .downloadConfig (new PostgresDownloadConfigBuilder()
-                                .defaultsForCommand(Command.Postgres)
-                                .progressListener(new LoggingProgressListener(logger, Level.ALL))
-                                .build())
-                        .build()))
-                .build();
+        return RuntimeConfig.builder().cacheBinaries(false).build();
     }
 
     @After
     public void tearDown() throws Exception {
         if (Objects.nonNull(conn)) conn.close();
-        process.stop();
+        if (process != null) process.stop();
     }
 
     @Test

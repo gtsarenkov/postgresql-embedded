@@ -1,15 +1,13 @@
 package io.github.test.embed.postgresql;
 
-import de.flapdoodle.embed.process.config.RuntimeConfig;
 import de.flapdoodle.embed.process.distribution.Version;
-import de.flapdoodle.embed.process.io.Slf4jLevel;
-import de.flapdoodle.embed.process.io.directories.FixedPath;
 import de.flapdoodle.embed.process.io.progress.Slf4jProgressListener;
+import de.flapdoodle.embed.process.io.Slf4jLevel;
 import de.flapdoodle.embed.process.runtime.CommandLinePostProcessor;
-import de.flapdoodle.embed.process.store.PostgresArtifactStoreBuilder;
-import de.flapdoodle.os.OS;
+import de.flapdoodle.os.CommonOS;
 import de.flapdoodle.os.Platform;
 import io.github.test.embed.postgresql.config.*;
+import io.github.test.embed.postgresql.config.RuntimeConfig;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -70,24 +68,16 @@ public class EmbeddedPostgres implements AutoCloseable {
      * @return runtime configuration required for postgres to start.
      */
     public static RuntimeConfig defaultRuntimeConfig() {
-        return new RuntimeConfigBuilder()
-                .defaults(Command.Postgres)
-                .artifactStore(new PostgresArtifactStoreBuilder()
-                        .defaults(Command.Postgres).build(builder -> builder
-                        .downloadConfig(new PostgresDownloadConfigBuilder()
-                                .defaultsForCommand(Command.Postgres)
-                                            .progressListener (new Slf4jProgressListener(logger, Slf4jLevel.TRACE))
-                                .build())
-                        .build()))
-                .commandLinePostProcessor(privilegedWindowsRunasPostprocessor())
-                .build();
+        return RuntimeConfig.builder()
+            .progressListener(new Slf4jProgressListener(logger, Slf4jLevel.TRACE))
+            .commandLinePostProcessor(privilegedWindowsRunasPostprocessor()).build();
     }
 
     private static CommandLinePostProcessor privilegedWindowsRunasPostprocessor() {
-        if (Platform.detect().operatingSystem () == OS.Windows) {
+        if (Platform.detect(CommonOS.list()).operatingSystem () == CommonOS.Windows) {
             try {
                 // Based on https://stackoverflow.com/a/11995662
-                final int adminCommandResult = Runtime.getRuntime().exec("net session").waitFor();
+                final int adminCommandResult = new ProcessBuilder("net", "session").start().waitFor();
                 if (adminCommandResult == 0) {
                     return runWithoutPrivileges();
                 }
@@ -119,20 +109,9 @@ public class EmbeddedPostgres implements AutoCloseable {
      * @return runtime configuration required for postgres to start
      */
     public static RuntimeConfig cachedRuntimeConfig(Path cachedPath) {
-        final Command cmd = Command.Postgres;
-        final FixedPath cachedDir = new FixedPath(cachedPath.toString());
-        return new RuntimeConfigBuilder()
-                .defaults(cmd)
-                .artifactStore(new PostgresArtifactStoreBuilder()
-                        .defaults(cmd).build(builder -> builder
-                        .tempDirFactory(cachedDir)
-                        .downloadConfig(new PostgresDownloadConfigBuilder()
-                                .defaultsForCommand(cmd)
-                                .packageResolver(new PackagePaths(cmd, cachedDir))
-                                .build())
-                        .build()))
-                .commandLinePostProcessor(privilegedWindowsRunasPostprocessor())
-                .build();
+        return RuntimeConfig.builder().binariesDirectory(cachedPath).cacheBinaries(true)
+            .progressListener(new Slf4jProgressListener(logger, Slf4jLevel.TRACE))
+            .commandLinePostProcessor(privilegedWindowsRunasPostprocessor()).build();
     }
 
     public String start() throws IOException {
@@ -189,7 +168,6 @@ public class EmbeddedPostgres implements AutoCloseable {
      */
     public String start(RuntimeConfig runtimeConfig, String host, int port, String dbName, String user, String password,
                         List<String> additionalInitDbParams, List<String> additionalPostgresParams, Long timeout, Long stopTimeoutInMillis) throws IOException {
-        final PostgresStarter<PostgresExecutable, PostgresProcess> runtime = PostgresStarter.getInstance(runtimeConfig);
         config = new PostgresConfig(version,
                 new AbstractPostgresConfig.Net(host, port),
                 new AbstractPostgresConfig.Storage(dbName, dataDir),
@@ -199,8 +177,7 @@ public class EmbeddedPostgres implements AutoCloseable {
         );
         config.getAdditionalInitDbParams().addAll(additionalInitDbParams);
         config.getAdditionalPostgresParams().addAll(additionalPostgresParams);
-        PostgresExecutable exec = runtime.prepare(config);
-        this.process = exec.start();
+        this.process = PostgresProcess.start(config, runtimeConfig);
         return formatConnUrl(config);
     }
 

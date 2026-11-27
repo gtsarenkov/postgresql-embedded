@@ -17,7 +17,7 @@ if (project == rootProject) {
 }
 
 group = "io.github.test.embed"
-version = "${embedProcessVersion}-SNAPSHOT"
+version = embeddedPostgresqlVersion
 
 configurations {
   compileOnly.extendsFrom annotationProcessor
@@ -38,6 +38,7 @@ dependencies {
   annotationProcessor "org.immutables:builder:${immutablesVersion}"
 
   implementation "de.flapdoodle.embed:de.flapdoodle.embed.process:${embedProcessVersion}"
+  implementation "de.flapdoodle:de.flapdoodle.os:${flapdoodleOsVersion}"
   implementation "commons-io:commons-io:${commonsIoVersion}"
   implementation "org.apache.commons:commons-lang3:${commonsLang3Version}"
   implementation "org.apache.commons:commons-compress:${commonsCompressVersion}"

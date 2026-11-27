@@ -10,9 +10,9 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.Objects;
 
+import static org.hamcrest.core.Is.is;
 import static org.hamcrest.CoreMatchers.not;
 import static org.hamcrest.CoreMatchers.nullValue;
-import static org.hamcrest.core.Is.is;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThat;
 
@@ -22,7 +22,7 @@ public class TestPsqlImport extends AbstractPsqlTest {
     public void testPsqlImport() throws Exception {
         URL backupResourceUrl = TestPsqlImport.class.getResource("/test.backup");
         File file = Objects.nonNull(backupResourceUrl) ? Paths.get(backupResourceUrl.toURI()).toFile() : new File("src/test/resources/test.backup");
-        process.importFromFile(file);
+        process.importFromFileWithArgs(file, "--set", "ON_ERROR_STOP=1");
         assertThat(conn, not(nullValue()));
 
         Statement statement = conn.createStatement();

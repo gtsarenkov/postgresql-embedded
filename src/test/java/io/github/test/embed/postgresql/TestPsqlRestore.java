@@ -10,9 +10,9 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.Objects;
 
+import static org.hamcrest.core.Is.is;
 import static org.hamcrest.CoreMatchers.not;
 import static org.hamcrest.CoreMatchers.nullValue;
-import static org.hamcrest.core.Is.is;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThat;
 
@@ -30,7 +30,7 @@ public class TestPsqlRestore extends AbstractPsqlTest{
     public void testPsqlRestore() throws Exception {
         URL backupResourceUrl = TestPsqlRestore.class.getResource("/test.binary_dump");
         File file = Objects.nonNull(backupResourceUrl) ? Paths.get(backupResourceUrl.toURI()).toFile() : new File("src/test/resources/test.binary_dump");
-        process.restoreFromFile(file);
+        process.restoreFromFile(file, "--clean", "--if-exists", "--no-owner", "--no-acl");
         assertThat(conn, not(nullValue()));
 
         Statement statement = conn.createStatement();

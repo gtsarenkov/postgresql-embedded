@@ -1,14 +1,13 @@
 package io.github.test.embed.postgresql.config;
 
-import de.flapdoodle.embed.process.config.ExecutableProcessConfig;
 import de.flapdoodle.embed.process.config.SupportConfig;
 import de.flapdoodle.embed.process.distribution.Version;
-import de.flapdoodle.embed.process.io.file.Files;
 import io.github.test.embed.postgresql.Command;
 import io.github.test.embed.postgresql.ext.SubdirTempDir;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -22,7 +21,7 @@ import static org.apache.commons.lang3.StringUtils.isEmpty;
 /**
  * Common postgres config
  */
-public abstract class AbstractPostgresConfig<C extends AbstractPostgresConfig<?>> implements ExecutableProcessConfig {
+public abstract class AbstractPostgresConfig<C extends AbstractPostgresConfig<?>> {
 
     public static final long DEFAULT_STOP_TIMEOUT = -1L;
     private final Storage storage;
@@ -39,6 +38,7 @@ public abstract class AbstractPostgresConfig<C extends AbstractPostgresConfig<?>
     protected AbstractPostgresConfig(AbstractPostgresConfig<C> config, Command postgres) {
         // TODO: review default value for timeout -1 or 0 and use INDEFINITE.
         this(config.version(), config.net(), config.storage(), config.timeout(), config.credentials, new PostgresSupportConfig (postgres), config.stopTimeoutInMillis ().orElse (DEFAULT_STOP_TIMEOUT));
+        this.args.addAll(config.args());
         this.additionalInitDbParams.addAll(config.getAdditionalInitDbParams());
         this.additionalPostgresParams.addAll(config.getAdditionalPostgresParams());
     }
@@ -149,17 +149,14 @@ public abstract class AbstractPostgresConfig<C extends AbstractPostgresConfig<?>
         return additionalPostgresParams;
     }
 
-    @Override
     public Version version () {
         return version;
       }
 
-    @Override
     public SupportConfig supportConfig () {
         return postgresSupportConfig;
       }
 
-    @Override
     public OptionalLong stopTimeoutInMillis () {
         return Objects.isNull(stopTimeoutInMillis)?OptionalLong.empty():OptionalLong.of(stopTimeoutInMillis);
       }
@@ -178,9 +175,9 @@ public abstract class AbstractPostgresConfig<C extends AbstractPostgresConfig<?>
             // TODO: database directory must be created by initdb process to avoid permission clash under windows.
             if (isEmpty(databaseDir)) {
                 isTmpDir = true;
-                dbDir = Files.createTempDir(SubdirTempDir.defaultInstance(), "db-content");
+                dbDir = Files.createTempDirectory(SubdirTempDir.defaultInstance().asPath(), "db-content-").toFile();
             } else {
-                dbDir = Files.createOrCheckDir(databaseDir);
+                dbDir = Files.createDirectories(java.nio.file.Path.of(databaseDir)).toFile();
                 isTmpDir = false;
             }
         }
@@ -230,7 +227,7 @@ public abstract class AbstractPostgresConfig<C extends AbstractPostgresConfig<?>
         public String toString() {
             return "Credentials{" +
                     "username='" + username + '\'' +
-                    ", password='" + password + '\'' + //NOSONAR
+                    ", password='***" + '\'' + //NOSONAR
                     '}';
         }
     }

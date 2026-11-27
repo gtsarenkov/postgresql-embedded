@@ -1,41 +1,42 @@
 package io.github.test.embed.postgresql.ext;
 
-import de.flapdoodle.embed.process.io.directories.Directory;
-import de.flapdoodle.embed.process.io.directories.PropertyOrPlatformTempDir;
-
 import java.io.File;
 import java.io.IOException;
-
-import static de.flapdoodle.embed.process.io.file.Files.createTempDir;
+import java.nio.file.Files;
+import java.nio.file.Path;
 
 /**
  * @author Ilya Sadykov
- *         Temporary dir creating the temp dir inside of the system temp dir.
+ * Temporary directory within the configured system temporary directory.
  */
-public class SubdirTempDir extends PropertyOrPlatformTempDir {
-    private static final File tempDir;
-    private static SubdirTempDir _instance = new SubdirTempDir();
+public class SubdirTempDir {
+    private static final Path tempDir;
+    private static final SubdirTempDir instance = new SubdirTempDir();
 
     static {
         try {
             String customTempDir = System.getProperty("de.flapdoodle.embed.io.tmpdir");
             if (customTempDir != null) {
-                tempDir = new File(customTempDir);
+                tempDir = Files.createDirectories(Path.of(customTempDir));
             } else {
-                tempDir = createTempDir(new File(System.getProperty("java.io.tmpdir")), "postgresql-embed");
+                tempDir = Files.createTempDirectory(Path.of(System.getProperty("java.io.tmpdir")), "postgresql-embed-");
             }
-            tempDir.deleteOnExit();
+            tempDir.toFile().deleteOnExit();
         } catch (IOException e) {
-            throw new RuntimeException("Failed to create temp dir", e);
+            throw new IllegalStateException("Failed to create PostgreSQL temporary directory", e);
         }
     }
 
-    public static Directory defaultInstance() {
-        return _instance;
+    public static SubdirTempDir defaultInstance() {
+        return instance;
     }
 
-    @Override
     public File asFile() {
+        return tempDir.toFile();
+    }
+
+    // @author AI
+    public Path asPath() {
         return tempDir;
     }
 }

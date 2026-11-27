@@ -1,313 +1,305 @@
 package io.github.test.embed.postgresql;
 
-import de.flapdoodle.embed.process.config.RuntimeConfig;
-import de.flapdoodle.embed.process.config.process.ProcessOutput;
-import de.flapdoodle.embed.process.config.store.DownloadConfig;
-import de.flapdoodle.embed.process.config.store.ImmutableDownloadConfig;
 import de.flapdoodle.embed.process.distribution.Distribution;
-import de.flapdoodle.embed.process.extract.ExtractedFileSet;
-import de.flapdoodle.embed.process.io.ListeningStreamProcessor;
-import de.flapdoodle.embed.process.io.Slf4jLevel;
-import de.flapdoodle.embed.process.io.Slf4jStreamProcessor;
-import de.flapdoodle.embed.process.io.directories.Directory;
-import de.flapdoodle.embed.process.runtime.Executable;
-import de.flapdoodle.embed.process.runtime.ProcessControl;
-import de.flapdoodle.embed.process.store.ArtifactStore;
-import de.flapdoodle.embed.process.store.ImmutableArtifactStore;
-import de.flapdoodle.embed.process.store.PostgresArtifactStore;
-import de.flapdoodle.embed.process.store.PostgresArtifactStoreBuilder;
+import de.flapdoodle.embed.process.types.RunningProcess;
+import de.flapdoodle.os.CommonOS;
 import io.github.test.embed.postgresql.config.PostgresConfig;
-import io.github.test.embed.postgresql.config.RuntimeConfigBuilder;
-import io.github.test.embed.postgresql.ext.SubdirTempDir;
+import io.github.test.embed.postgresql.config.RuntimeConfig;
+import io.github.test.embed.postgresql.store.PostgresArtifactStore.PreparedBinaries;
+import org.apache.commons.io.FileUtils;
 import org.apache.commons.lang3.ArrayUtils;
 import org.slf4j.Logger;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
-import java.util.*;
-import java.util.concurrent.CompletableFuture;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.concurrent.TimeUnit;
+import java.util.List;
+import java.util.Properties;
 
-import static de.flapdoodle.embed.process.io.file.Files.forceDelete;
 import static io.github.test.embed.postgresql.Command.*;
-import static io.github.test.embed.postgresql.PostgresStarter.getCommand;
-import static io.github.test.embed.postgresql.config.AbstractPostgresConfig.Storage;
-import static java.lang.System.currentTimeMillis;
-import static java.lang.Thread.sleep;
 import static java.util.Arrays.asList;
-import static java.util.Collections.*;
-import static org.apache.commons.io.FileUtils.readLines;
-import static org.apache.commons.lang3.StringUtils.isEmpty;
 import static org.slf4j.LoggerFactory.getLogger;
 
 /**
  * postgres process
  */
-public class PostgresProcess extends AbstractPGProcess<PostgresExecutable, PostgresProcess> {
-    private static final int MAX_CREATEDB_TRIALS = 3;
+public final class PostgresProcess implements RunningProcess, AutoCloseable {
     private static final int DEFAULT_CMD_TIMEOUT = 20000;
-    private static final Logger LOGGER = getLogger (PostgresProcess.class);
+    private static final Logger logger = getLogger (PostgresProcess.class);
     private final RuntimeConfig runtimeConfig;
+    private final PostgresConfig config;
+    private PostgresCommand process;
+    private Thread shutdownHook;
+    private boolean stopped;
+    private boolean ownsDataDirectory;
+    private volatile boolean processReady;
 
-    private volatile boolean processReady = false;
-    private volatile boolean stopped = false;
-
-    public PostgresProcess(Distribution distribution, PostgresConfig config,
-                           RuntimeConfig runtimeConfig, PostgresExecutable executable) throws IOException {
-        super(distribution, config, runtimeConfig, executable);
+    private PostgresProcess (PostgresConfig config, RuntimeConfig runtimeConfig) {
+        this.config = config;
         this.runtimeConfig = runtimeConfig;
     }
 
-    private static String runCmd(PostgresConfig config, RuntimeConfig parentRuntimeCfg, Command cmd, String successOutput,
-                                 Set<String> failOutput, String... args) {
-        return runCmd(false, config, parentRuntimeCfg, cmd, successOutput, failOutput, args);
-    }
-
-    private static String runCmd(boolean silent,
-                                 PostgresConfig config, RuntimeConfig parentRuntimeCfg, Command cmd, String successOutput,
-                                 Set<String> failOutput, String... args) {
-        SuccessOrFailure logWatch = new SuccessOrFailure(cmd, successOutput, failOutput);
-
-        try {
-            final Slf4jStreamProcessor destination = new Slf4jStreamProcessor(LOGGER, Slf4jLevel.INFO);
-            final ListeningStreamProcessor logWatchProcessor = new ListeningStreamProcessor(destination, logWatch);
-
-            final PostgresArtifactStore artifactStore = (PostgresArtifactStore) parentRuntimeCfg.artifactStore();
-            final PostgresArtifactStoreBuilder artifactStoreBuilder = new PostgresArtifactStoreBuilder(ImmutableArtifactStore.builder().from(artifactStore));
-
-            DownloadConfig downloadCfg = artifactStore.downloadConfig();
-            final ImmutableDownloadConfig.Builder builderDownloadConfig = ImmutableDownloadConfig.builder().from(downloadCfg);
-
-            Directory tempDir = SubdirTempDir.defaultInstance();
-            if (downloadCfg.getPackageResolver() instanceof PackagePaths) {
-                tempDir = ((PackagePaths) downloadCfg.getPackageResolver()).getTempDir();
-            }
-            builderDownloadConfig.packageResolver(new PackagePaths(cmd, tempDir));
-            final ArtifactStore newArtifactoryStore = artifactStoreBuilder.build (builder -> builder.downloadConfig(builderDownloadConfig.build()).build());
-
-            final RuntimeConfig runtimeCfg = new RuntimeConfigBuilder().defaults(cmd)
-                                                                       .isDaemonProcess(false)
-                                                                       .processOutput(ProcessOutput.builder().output(logWatchProcessor).error(logWatchProcessor).commands(logWatchProcessor).build())
-                                                                       .artifactStore(newArtifactoryStore)
-                                                                       .commandLinePostProcessor(parentRuntimeCfg.commandLinePostProcessor ())
-                                                                       .build();
-
-            final PostgresConfig postgresConfig = new PostgresConfig(config).withArgs(args);
-            final Executable<?, ? extends AbstractPGProcess> exec = getCommand(cmd, runtimeCfg)
-                    .prepare(postgresConfig);
-            AbstractPGProcess proc = exec.start();
-            CompletableFuture<Integer> f2 = CompletableFuture.supplyAsync(() -> {
-                try {
-                    return proc.waitFor();
-                }
-                catch(InterruptedException e) {
-                    LOGGER.warn("Command {} interrupted", cmd);
-                    throw new RuntimeException("Command {%s} interrupted".formatted(cmd), e);
-                }
-            }).whenComplete((Integer exitCode, Throwable error) -> {
-                if (exitCode != 0) {
-                    LOGGER.warn("Exit code {}: {}({})", cmd, exitCode, Integer.toHexString(exitCode), error);
-                }
-                logWatch.close();
-            });
-            do {
-                logWatch.waitForResult(config.timeout().startupTimeout());
-            } while (!logWatch.isInitWithSuccess() && !logWatch.isInitWithFailure() && proc.isProcessRunning());
-
-            if (!logWatch.isInitWithSuccess() && !logWatch.isInitWithFailure() && proc.isProcessRunning() && isEmpty(successOutput)) {
-                LOGGER.debug("Postgres process does not have any specific success output (e.g. createdb), just waited for completion");
-                return null;
-            } else if (!logWatch.isInitWithSuccess() && !logWatch.isInitWithFailure() && !silent && !proc.isProcessRunning()) {
-                LOGGER.warn("Possibly failed to run {} {}:", cmd.commandName(), logWatch.getFailureFound());
-                LOGGER.warn("{}", logWatch.getOutput());
-            }
-            return logWatch.getOutput();
-        } catch(IOException e) {
-            if (!silent) {
-                LOGGER.warn("Failed to run command {}", cmd, e);
+    // @author AI
+    public static PostgresProcess start (PostgresConfig config, RuntimeConfig runtime) throws IOException {
+        PostgresProcess server = new PostgresProcess (config, runtime);
+        Command command = "pg_ctl".equals (config.supportConfig ().name ()) ? PgCtl : Postgres;
+        Distribution distribution = Distribution.detectFor (CommonOS.list (), config.version ());
+        try (PreparedBinaries startupBinaries = runtime.artifactStore ().prepare (distribution, command)) {
+            server.initialize ();
+            server.process = PostgresCommand.start (command, config, runtime, server.serverArguments (), true);
+            server.awaitReady ();
+            if (runtime.isDaemonProcess ()) {
+                server.shutdownHook = new Thread (server::stop, "postgresql-shutdown");
+                Runtime.getRuntime ().addShutdownHook (server.shutdownHook);
             }
         }
-        return null;
-    }
-
-    private static boolean shutdownPostgres(PostgresConfig config, RuntimeConfig runtimeConfig) {
-        try {
-            return isEmpty(runCmd(true, config, runtimeConfig, Command.PgCtl, "server stopped", emptySet(), "stop"));
-        } catch (Exception e) {
-            LOGGER.trace("Failed to stop postgres by pg_ctl!", e);
-        }
-        return false;
-    }
-
-    @Override
-    protected synchronized void stopInternal() {
-        if (!stopped) {
+        catch (IOException | RuntimeException e) {
             try {
-              stopped = !isProcessRunning();
+                server.stop ();
             }
-            catch (NullPointerException ignored) {
+            catch (RuntimeException cleanupFailure) {
+                e.addSuppressed (cleanupFailure);
             }
-            catch (Throwable e) {
-              LOGGER.error("Cannot stop postgres", e);
-              throw e;
-            }
-            if (!stopped) {
-                stopped = false;
-                LOGGER.info("trying to stop postgresql");
-                if (!sendStopToPostgresqlInstance() && !sendTermToProcess() && waitUntilProcessHasStopped(2000)) {
-                    LOGGER.warn("could not stop postgresql with pg_ctl/SIGTERM, trying to kill it...");
-                    if (!sendKillToProcess() && !tryKillToProcess() && waitUntilProcessHasStopped(3000)) {
-                        LOGGER.warn("could not kill postgresql within 4s!");
-                    }
-                }
-            }
+            throw e;
         }
-        if (waitUntilProcessHasStopped(5000)) {
-            LOGGER.error("Postgres has not been stopped within 10s! Something's wrong!");
-        }
-        deleteTempFiles();
+
+        return server;
     }
 
-    //TODO: investigate use of stop timeout.
-    private boolean waitUntilProcessHasStopped(int timeoutMillis) {
-        long started = currentTimeMillis();
-        while (currentTimeMillis() - started < timeoutMillis && isProcessRunning()) {
-            try {
-                Thread.sleep(50);
-            } catch (InterruptedException e) {
-                LOGGER.warn("Failed to wait with timeout until the process has been killed", e);
-            }
-        }
-        return isProcessRunning();
+    // @author AI
+    public PostgresConfig getConfig () {
+        return config;
     }
 
-    protected final boolean sendStopToPostgresqlInstance() {
-        final boolean result = shutdownPostgres(getConfig(), runtimeConfig);
-        if (runtimeConfig.artifactStore() instanceof PostgresArtifactStore) {
-            final Directory tempDir = ((PostgresArtifactStore) runtimeConfig.artifactStore()).tempDirFactory();
-            if (tempDir != null && tempDir.asFile() != null && tempDir.isGenerated()) {
-                LOGGER.info("Cleaning up after the embedded process (removing {})...", tempDir.asFile().getAbsolutePath());
-                forceDelete(tempDir.asFile());
-            }
-        }
-        return result;
+    // @author AI
+    public boolean isProcessRunning () {
+        return process != null && process.isAlive ();
     }
 
-    @Override
-    protected void onBeforeProcess(RuntimeConfig runtimeConfig) {
-        super.onBeforeProcess(runtimeConfig);
-        PostgresConfig config = getConfig();
-
-        final File     dbDir   = config.storage().dbDir();
-        final File[] dbFiles = dbDir.listFiles();
-        if (dbDir.exists()) {
-            if (dbFiles != null && dbFiles.length > 0) {
-                return;
-            }
-            else {
-                // Empty database folder. We need to remove the directory and let initdb create it.
-                forceDelete(dbDir);
-            }
-        }
-
-        runCmd(config, runtimeConfig, InitDb, "Success", singleton("[initdb error]"));
+    // @author AI
+    public long getProcessId () {
+        return process == null ? -1 : process.pid ();
     }
 
-    @Override
-    protected List<String> getCommandLine(Distribution distribution, PostgresConfig config, ExtractedFileSet exe) {
-        List<String> ret = new ArrayList<>();
-        switch (config.supportConfig().name()) {
-            case "postgres": //NOSONAR
-                ret.addAll(asList(exe.executable().getAbsolutePath(),
-                        "-p", String.valueOf(config.net().port()),
-                        "-h", config.net().host(),
-                        "-D", config.storage().dbDir().getAbsolutePath()
-                ));
-                ret.addAll(config.getAdditionalPostgresParams());
-                break;
-            case "pg_ctl": //NOSONAR
-                ret.addAll(asList(exe.executable().getAbsolutePath(),
-                        "-o",
-                        String.format("\"-p %s -h %s %s\"", config.net().port(), config.net().host(), String.join (" ", config.getAdditionalPostgresParams())),
-                        "-D", config.storage().dbDir().getAbsolutePath(),
-                        "-w",
-                        "start"
-                ));
-                break;
-            default:
-                throw new RuntimeException("Failed to launch Postgres: Unknown command " +
-                        config.supportConfig().name() + "!");
-        }
-        return ret;
-    }
-
-    protected void deleteTempFiles() {
-        final Storage storage = getConfig().storage();
-        if (storage.dbDir() == null) {
-            return;
-        }
-        if (!storage.isTmpDir()) {
-            return;
-        }
-
-        if (!forceDelete(storage.dbDir())) {
-            LOGGER.warn("Could not delete temp db dir: {}", storage.dbDir());
-        }
-    }
-
-    @Override
-    protected final void onAfterProcessStart(ProcessControl process,
-                                             RuntimeConfig runtimeConfig) {
-        final Storage storage     = getConfig().storage();
-        final Path    pidFilePath = Paths.get(storage.dbDir().getAbsolutePath(), "postmaster.pid");
-        final File    pidFile     = new File(pidFilePath.toAbsolutePath().toString());
-        int           timeout     = TIMEOUT;
-        while (!pidFile.exists() && ((timeout = timeout - 100) > 0)) {
-            try {
-                Thread.sleep(100);
-            } catch (InterruptedException ie) { /* safe to ignore */ }
-        }
-        int pid = -1;
+    private static void runCmd (PostgresConfig config, RuntimeConfig runtime, Command command, String... args) {
         try {
-            pid = Integer.valueOf(readLines(pidFilePath.toFile()).get(0));
-        } catch (Exception e) {
-            LOGGER.error("Failed to read PID file ({})", e.getMessage(), e);
+            runCommand (config, runtime, command, Math.max (DEFAULT_CMD_TIMEOUT, config.timeout ().startupTimeout ()), args);
         }
-        if (pid != -1) {
-            setProcessId(pid);
-        } else {
-            // fallback, try to read pid file. will throw IOException if that fails
-          try {
-            setProcessId(getPidFromFile(pidFile()));
-          }
-          catch (IOException e) {
-            throw new IllegalStateException (String.format("Unable to determine pid from %s", pidFile()), e);
-          }
+        catch (IOException e) {
+            throw new UncheckedIOException ("Failed to run PostgreSQL command " + command.commandName (), e);
         }
+    }
 
-        int trial = 0;
-        try {
-            // Let 5 seconds for postges to bootstrap.
-            sleep (5000L);
-            do {
-                String output = runCmd(getConfig(),
-                                       runtimeConfig,
-                                       CreateDb,
-                                       "",
-                                       new HashSet<>(Set.of("database creation failed", "createdb: error:")),
-                                       storage.dbName());
-                try {
-                    if (isEmpty(output) || (!output.contains("could not connect to database") && !output.contains("createdb: error:"))) {
-                        this.processReady = true;
-                        break;
-                    }
-                    LOGGER.warn("Could not create database first time ({} of {} trials)", trial, MAX_CREATEDB_TRIALS);
-                    sleep(100);
-                } catch (InterruptedException ie) { /* safe to ignore */ }
-            } while (trial++ < MAX_CREATEDB_TRIALS);
+    // @author AI
+    private static void runCommand (PostgresConfig config, RuntimeConfig runtime, Command command, long timeoutMillis, String... args) throws IOException {
+        try (PostgresCommand process = PostgresCommand.start (command, config, runtime, List.of (args), false)) {
+            int exitCode = process.waitFor (timeoutMillis);
+            if (exitCode != 0) {
+                throw new IOException ("PostgreSQL command " + command.commandName () + " failed with exit code " + exitCode);
+            }
         }
         catch (InterruptedException e) {
+            Thread.currentThread ().interrupt ();
+            throw new IOException ("PostgreSQL command interrupted: " + command.commandName (), e);
+        }
+    }
+
+    @Override
+    public synchronized int stop () {
+        int exitCode = 0;
+        if (!stopped) {
+            stopped = true;
+            processReady = false;
+            try {
+                if (isProcessRunning ()) {
+                    try {
+                        long timeout = config.stopTimeoutInMillis ().orElse (30_000L);
+                        runCommand (config, runtimeConfig, PgCtl, timeout > 0 ? timeout : 30_000L, "-D", config.storage ().dbDir ().getAbsolutePath (), "-w", "stop", "-m", "fast");
+                    }
+                    catch (IOException e) {
+                        logger.warn ("Cannot stop PostgreSQL with pg_ctl; terminating the server process", e);
+                    }
+                }
+            }
+            finally {
+                try {
+                    if (process != null) {
+                        exitCode = process.stop ();
+                    }
+                }
+                finally {
+                    deleteTempFiles ();
+                    if (shutdownHook != null && Thread.currentThread () != shutdownHook) {
+                        try {
+                            Runtime.getRuntime ().removeShutdownHook (shutdownHook);
+                        }
+                        catch (IllegalStateException e) {
+                            // Shutdown has already started.
+                        }
+                    }
+                }
+            }
+        }
+
+        return exitCode;
+    }
+
+    // @author AI
+    @Override
+    public void close () {
+        stop ();
+    }
+
+    private void initialize () throws IOException {
+        Path databaseDirectory = getConfig ().storage ().dbDir ().toPath ();
+        if (Files.exists (databaseDirectory)) {
+            Path postgresPid = databaseDirectory.resolve ("postmaster.pid");
+            if (Files.isRegularFile (postgresPid)) {
+                long pid = readPostgresPid (postgresPid);
+                if (pid > 0 && ProcessHandle.of (pid).map (ProcessHandle::isAlive).orElse (false)) {
+                    throw new IOException ("A PostgreSQL process already owns the database directory");
+                }
+            }
+            boolean empty;
+            try (java.util.stream.Stream<Path> contents = Files.list (databaseDirectory)) {
+                empty = contents.findAny ().isEmpty ();
+            }
+            if (empty) {
+                Files.delete (databaseDirectory);
+            }
+        }
+        ownsDataDirectory = true;
+        if (!Files.exists (databaseDirectory)) {
+            runCommand (getConfig (), runtimeConfig, InitDb, getConfig ().timeout ().startupTimeout ());
+        }
+    }
+
+    private List<String> serverArguments () {
+        List<String> arguments = new ArrayList<> ();
+        switch (config.supportConfig ().name ()) {
+            case "postgres":
+                arguments.addAll (asList ("-p", String.valueOf (config.net ().port ()), "-h", config.net ().host (), "-D", config.storage ().dbDir ().getAbsolutePath ()));
+                arguments.addAll (config.getAdditionalPostgresParams ());
+                break;
+            case "pg_ctl":
+                arguments.addAll (asList ("-o", String.format ("-p %s -h %s %s", config.net ().port (), config.net ().host (), String.join (" ", config.getAdditionalPostgresParams ())), "-D",
+                                          config.storage ().dbDir ().getAbsolutePath (), "-w", "start"));
+                break;
+            default:
+                throw new IllegalArgumentException ("Unknown PostgreSQL command: " + config.supportConfig ().name ());
+        }
+
+        return arguments;
+    }
+
+    private void deleteTempFiles () {
+        if (ownsDataDirectory && getConfig ().storage ().isTmpDir () && !isProcessRunning ()) {
+            try {
+                FileUtils.deleteDirectory (getConfig ().storage ().dbDir ());
+            }
+            catch (IOException e) {
+                logger.warn ("Could not delete temporary PostgreSQL data directory", e);
+            }
+        }
+    }
+
+    private void awaitReady () throws IOException {
+        long timeout = getConfig ().timeout ().startupTimeout ();
+        long deadline = System.nanoTime () + TimeUnit.MILLISECONDS.toNanos (timeout);
+        boolean detached = "pg_ctl".equals (getConfig ().supportConfig ().name ()) || process.launchExecutable ().getFileName ().toString ().equalsIgnoreCase ("runas.exe");
+        try {
+            Path postgresPid = getConfig ().storage ().dbDir ().toPath ().resolve ("postmaster.pid");
+            boolean pidFound = false;
+            while (!pidFound && System.nanoTime () < deadline) {
+                if (Files.isRegularFile (postgresPid)) {
+                    long pid = readPostgresPid (postgresPid);
+                    if (pid > 0 && (detached || pid == process.launchPid ())) {
+                        process.serverPid (pid);
+                        pidFound = isProcessRunning ();
+                    }
+                }
+                if (!pidFound) {
+                    if (process.commandCompleted () && (!detached || process.waitFor (1) != 0)) {
+                        throw new IOException ("PostgreSQL exited before writing its PID file");
+                    }
+                    Thread.sleep (50);
+                }
+            }
+            if (!pidFound) {
+                throw new IOException ("PostgreSQL did not write its PID file before the startup timeout");
+            }
+            // Track the server before waiting for pg_ctl, so startup timeouts also stop the server.
+            long remaining = Math.max (1, TimeUnit.NANOSECONDS.toMillis (deadline - System.nanoTime ()));
+            if (detached && process.waitFor (remaining) != 0) {
+                throw new IOException ("PostgreSQL launcher failed");
+            }
+            waitForDatabase (deadline);
+            processReady = true;
+        }
+        catch (InterruptedException e) {
+            Thread.currentThread ().interrupt ();
+            throw new IOException ("PostgreSQL startup interrupted", e);
+        }
+    }
+
+    // @author AI
+    private static long readPostgresPid (Path pidFile) throws IOException {
+        long pid = -1;
+        List<String> lines = Files.readAllLines (pidFile);
+        if (!lines.isEmpty ()) {
+            try {
+                pid = Long.parseLong (lines.get (0).trim ());
+            }
+            catch (NumberFormatException e) {
+                // PostgreSQL may still be writing the file.
+            }
+        }
+
+        return pid;
+    }
+
+    // @author AI
+    private void waitForDatabase (long deadline) throws IOException, InterruptedException {
+        PostgresConfig config = getConfig ();
+        Properties properties = new Properties ();
+        properties.setProperty ("connectTimeout", "1");
+        properties.setProperty ("socketTimeout", "1");
+        if (config.credentials () != null) {
+            properties.setProperty ("user", config.credentials ().username ());
+            properties.setProperty ("password", config.credentials ().password ());
+        }
+        String url = String.format ("jdbc:postgresql://%s:%s/postgres", config.net ().host (), config.net ().port ());
+        SQLException lastFailure = null;
+        boolean ready = false;
+        boolean databaseExists = false;
+        while (!ready && System.nanoTime () < deadline && isProcessRunning ()) {
+            try (Connection connection = DriverManager.getConnection (url, properties); PreparedStatement statement = connection.prepareStatement ("SELECT 1 FROM pg_database WHERE datname = ?")) {
+                statement.setString (1, config.storage ().dbName ());
+                try (ResultSet result = statement.executeQuery ()) {
+                    databaseExists = result.next ();
+                    ready = true;
+                }
+            }
+            catch (SQLException e) {
+                lastFailure = e;
+                Thread.sleep (50);
+            }
+        }
+        if (!ready) {
+            throw new IOException ("PostgreSQL did not become ready before the startup timeout", lastFailure);
+        }
+        if (!databaseExists) {
+            long remaining = Math.max (1, TimeUnit.NANOSECONDS.toMillis (deadline - System.nanoTime ()));
+            runCommand (config, runtimeConfig, CreateDb, remaining);
         }
     }
 
@@ -316,8 +308,8 @@ public class PostgresProcess extends AbstractPGProcess<PostgresExecutable, Postg
      *
      * @param file The file to import into database
      */
-    public void importFromFile(File file) {
-        importFromFileWithArgs(file);
+    public void importFromFile (File file) {
+        importFromFileWithArgs (file);
     }
 
     /**
@@ -326,18 +318,23 @@ public class PostgresProcess extends AbstractPGProcess<PostgresExecutable, Postg
      * @param file    file to import
      * @param cliArgs additional arguments for psql (be sure to separate args from their values)
      */
-    public void importFromFileWithArgs(File file, String... cliArgs) {
-        if (file.exists()) {
-            String[] args = {
-                    "-U", getConfig().credentials().username(),
-                    "-d", getConfig().storage().dbName(),
-                    "-h", getConfig().net().host(),
-                    "-p", String.valueOf(getConfig().net().port()),
-                    "-f", file.getAbsolutePath()};
+    public void importFromFileWithArgs (File file, String... cliArgs) {
+        if (file.exists ()) {
+            String[] args = { "-U",
+                              getConfig ().credentials ().username (),
+                              "-d",
+                              getConfig ().storage ().dbName (),
+                              "-h",
+                              getConfig ().net ().host (),
+                              "-p",
+                              String.valueOf (getConfig ().net ().port ()),
+                              "-f",
+                              file.getAbsolutePath ()
+            };
             if (cliArgs != null && cliArgs.length != 0) {
-                args = ArrayUtils.addAll(args, cliArgs);
+                args = ArrayUtils.addAll (args, cliArgs);
             }
-            runCmd(getConfig(), runtimeConfig, Psql, "", new HashSet<>(singletonList("import into " + getConfig().storage().dbName() + " failed")), args);
+            runCmd (getConfig (), runtimeConfig, Psql, args);
         }
     }
 
@@ -347,58 +344,42 @@ public class PostgresProcess extends AbstractPGProcess<PostgresExecutable, Postg
      * @param file    file to restore
      * @param cliArgs additional arguments for psql (be sure to separate args from their values)
      */
-    public void restoreFromFile(File file, String... cliArgs) {
-        if (file.exists()) {
-            String[] args = {
-                    "-U", getConfig().credentials().username(),
-                    "-d", getConfig().storage().dbName(),
-                    "-h", getConfig().net().host(),
-                    "-p", String.valueOf(getConfig().net().port()),
-                    file.getAbsolutePath()};
+    public void restoreFromFile (File file, String... cliArgs) {
+        if (file.exists ()) {
+            String[] args = { "-U",
+                              getConfig ().credentials ().username (),
+                              "-d",
+                              getConfig ().storage ().dbName (),
+                              "-h",
+                              getConfig ().net ().host (),
+                              "-p",
+                              String.valueOf (getConfig ().net ().port ()),
+                              file.getAbsolutePath ()
+            };
             if (cliArgs != null && cliArgs.length != 0) {
-                args = ArrayUtils.addAll(args, cliArgs);
+                args = ArrayUtils.addAll (args, cliArgs);
             }
-            runCmd(getConfig(), runtimeConfig, PgRestore, "", new HashSet<>(singletonList("restore into " + getConfig().storage().dbName() + " failed")), args);
+            runCmd (getConfig (), runtimeConfig, PgRestore, args);
         }
     }
 
-    public void exportToFile(File file) {
-        runCmd(getConfig(), runtimeConfig, PgDump, "", new HashSet<>(singletonList("export from " + getConfig().storage().dbName() + " failed")),
-                "-U", getConfig().credentials().username(),
-                "-d", getConfig().storage().dbName(),
-                "-h", getConfig().net().host(),
-                "-p", String.valueOf(getConfig().net().port()),
-                "-f", file.getAbsolutePath()
-        );
+    public void exportToFile (File file) {
+        runCmd (getConfig (), runtimeConfig, PgDump, "-U", getConfig ().credentials ().username (), "-d", getConfig ().storage ().dbName (), "-h", getConfig ().net ().host (), "-p",
+                String.valueOf (getConfig ().net ().port ()), "-f", file.getAbsolutePath ());
     }
 
-    public void exportSchemeToFile(File file) {
-        runCmd(getConfig(), runtimeConfig, PgDump, "", new HashSet<>(singletonList("export from " + getConfig().storage().dbName() + " failed")),
-                "-U", getConfig().credentials().username(),
-                "-d", getConfig().storage().dbName(),
-                "-h", getConfig().net().host(),
-                "-p", String.valueOf(getConfig().net().port()),
-                "-f", file.getAbsolutePath(),
-                "-s"
-        );
+    public void exportSchemeToFile (File file) {
+        runCmd (getConfig (), runtimeConfig, PgDump, "-U", getConfig ().credentials ().username (), "-d", getConfig ().storage ().dbName (), "-h", getConfig ().net ().host (), "-p",
+                String.valueOf (getConfig ().net ().port ()), "-f", file.getAbsolutePath (), "-s");
     }
 
-    public void exportDataToFile(File file) {
-        runCmd(getConfig(), runtimeConfig, PgDump, "", new HashSet<>(singletonList("export from " + getConfig().storage().dbName() + " failed")),
-                "-U", getConfig().credentials().username(),
-                "-d", getConfig().storage().dbName(),
-                "-h", getConfig().net().host(),
-                "-p", String.valueOf(getConfig().net().port()),
-                "-f", file.getAbsolutePath(),
-                "-a"
-        );
+    public void exportDataToFile (File file) {
+        runCmd (getConfig (), runtimeConfig, PgDump, "-U", getConfig ().credentials ().username (), "-d", getConfig ().storage ().dbName (), "-h", getConfig ().net ().host (), "-p",
+                String.valueOf (getConfig ().net ().port ()), "-f", file.getAbsolutePath (), "-a");
     }
 
-    public boolean isProcessReady() {
+    public boolean isProcessReady () {
         return processReady;
     }
 
-    @Override
-    protected void cleanupInternal() {
-    }
 }

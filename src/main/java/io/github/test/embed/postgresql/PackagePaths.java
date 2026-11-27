@@ -1,197 +1,82 @@
 package io.github.test.embed.postgresql;
 
-import de.flapdoodle.embed.process._Refactor;
-import de.flapdoodle.embed.process.config.store.DistributionPackage;
 import de.flapdoodle.embed.process.config.store.FileSet;
 import de.flapdoodle.embed.process.config.store.FileType;
-import de.flapdoodle.embed.process.config.store.PackageResolver;
+import de.flapdoodle.embed.process.config.store.Package;
 import de.flapdoodle.embed.process.distribution.ArchiveType;
 import de.flapdoodle.embed.process.distribution.Distribution;
-import de.flapdoodle.embed.process.distribution.Version;
-import de.flapdoodle.embed.process.io.directories.Directory;
+import de.flapdoodle.os.BitSize;
+import de.flapdoodle.os.CommonOS;
+import de.flapdoodle.os.OS;
+
+import java.util.Map;
 
 /**
- * Paths builder
+ * Resolves EnterpriseDB archives without coupling download metadata to extraction directories.
  */
-public class PackagePaths implements PackageResolver {
-
+public class PackagePaths {
+    private static final String DOWNLOAD_BASE = "https://get.enterprisedb.com/postgresql/";
+    private static final Map<String, String> WINDOWS_64_REVISIONS = Map.ofEntries (Map.entry ("19.0-1", "19.0-2"), Map.entry ("18.7-1", "18.7-2"), Map.entry ("17.12-1", "17.12-2"),
+                                                                                   Map.entry ("16.16-1", "16.16-2"), Map.entry ("15.20-1", "15.20-2"), Map.entry ("14.25-1", "14.25-2"),
+                                                                                   Map.entry ("10.1-1", "10.1-2"), Map.entry ("9.6.6-1", "9.6.6-2"));
     private final Command command;
-    private final Directory tempDir;
 
-    public PackagePaths(Command command, Directory tempDir) {
+    // @author AI
+    public PackagePaths (Command command) {
         this.command = command;
-        this.tempDir = tempDir;
     }
 
-    protected static String getVersionPart(Version version) {
-        return version.asInDownloadPath();
+    public Package packageFor (Distribution distribution) {
+        String executable = command.commandName () + (distribution.platform ().operatingSystem () == CommonOS.Windows ? ".exe" : "");
+        FileSet files = FileSet.builder ().addEntry (FileType.Executable, "pgsql/bin/" + executable).build ();
+
+        return Package.of (archiveType (distribution), files, DOWNLOAD_BASE + archivePath (distribution));
     }
 
-    /**
-     * Nice try but really bad idea. For some reasons it is used to override cache/temp directory.
-     * Should provide a correct initialization routine instead.
-     *
-     * @return {@link Directory}
-     * @deprecated since 3.0.1-SNAPSHOT
-     */
-    @Deprecated(forRemoval = true, since = "3.0.1-SNAPSHOT")
-    @_Refactor
-    public Directory getTempDir() {
-        return tempDir;
-    }
-
-    @Override
-    public DistributionPackage packageFor(final Distribution distribution) {
-      return new DistributionPackage () {
-        @Override
-        public ArchiveType archiveType () {
-          ArchiveType archiveType;
-          switch (distribution.platform().operatingSystem ()) {
-            case Linux:
-              archiveType = ArchiveType.TGZ;
-              break;
-            case OS_X:
-            case Windows:
-              archiveType = ArchiveType.ZIP;
-              break;
-            default:
-              throw new IllegalArgumentException("Unknown Platform "
-                + distribution.platform());
-          }
-          return archiveType;
+    // @author AI
+    public ArchiveType archiveType (Distribution distribution) {
+        OS os = distribution.platform ().operatingSystem ();
+        ArchiveType type;
+        if (os == CommonOS.Linux) {
+            type = ArchiveType.TGZ;
+        }
+        else if (os == CommonOS.Windows || os == CommonOS.OS_X) {
+            type = ArchiveType.ZIP;
+        }
+        else {
+            throw new IllegalArgumentException ("Unsupported PostgreSQL platform: " + distribution.platform ());
         }
 
-        @Override
-        public FileSet fileSet () {
-          String cmdPattern;
-          switch (distribution.platform().operatingSystem ()) {
-            case Linux:
-            case OS_X:
-              cmdPattern = command.commandName();
-              break;
-            case Windows:
-              cmdPattern = command.commandName() + ".exe";
-              break;
-            default:
-              throw new IllegalArgumentException("Unknown Platform "
-                + distribution.platform());
-          }
-          try {
-            return FileSet.builder()
-              .addEntry(FileType.Executable, "/pgsql/bin/" + cmdPattern,
-                "^.*pgsql\\\\bin\\\\" + cmdPattern + "$")
-              .addEntry(FileType.Executable,  "/pgsql/bin/" + cmdPattern,
-                "^.*pgsql/bin/" + cmdPattern + "$")
-              .build();
-          } catch (Exception e) {
-            throw new RuntimeException(e);
-          }
+        return type;
+    }
+
+    // @author AI
+    public String archivePath (Distribution distribution) {
+        OS os = distribution.platform ().operatingSystem ();
+        BitSize bits = distribution.platform ().architecture ().bitSize ();
+        String version = distribution.version ().asInDownloadPath ();
+        String platform;
+        if (os == CommonOS.Windows) {
+            platform = "windows";
+            if (bits == BitSize.B64) {
+                version = WINDOWS_64_REVISIONS.getOrDefault (version, version);
+            }
+            else if (version.equals ("9.5.21-1")) {
+                version = "9.5.21-3";
+            }
         }
+        else if (os == CommonOS.OS_X) {
+            platform = "osx";
+        }
+        else if (os == CommonOS.Linux) {
+            platform = "linux";
+        }
+        else {
+            throw new IllegalArgumentException ("Unsupported PostgreSQL platform: " + distribution.platform ());
+        }
+        String architecture = bits == BitSize.B64 && os != CommonOS.OS_X ? "-x64" : "";
+        String suffix = archiveType (distribution) == ArchiveType.TGZ ? ".tar.gz" : ".zip";
 
-        @Override
-        public String archivePath () {
-            String downloadVersion = getVersionPart(distribution.version());
-
-            ArchiveType archiveType = archiveType();
-            String sarchiveType;
-            switch (archiveType) {
-              case TGZ:
-                sarchiveType = "tar.gz";
-                break;
-              case ZIP:
-                sarchiveType = "zip";
-                break;
-              default:
-                throw new IllegalArgumentException("Unknown ArchiveType "
-                  + archiveType);
-            }
-
-            String splatform;
-            switch (distribution.platform().operatingSystem ()) {
-              case Linux:
-                splatform = "linux";
-                break;
-              case Windows:
-                splatform = "windows";
-                break;
-              case OS_X:
-                splatform = "osx";
-                break;
-              default:
-                throw new IllegalArgumentException("Unknown Platform "
-                  + distribution.platform());
-            }
-
-            String bitsize = "";
-            switch (distribution.platform ().architecture ().bitSize ()) {
-              case B32:
-                switch (distribution.platform().operatingSystem ()) {
-                  case Windows:
-                    switch (downloadVersion) {
-                      case "9.5.21-1":
-                        downloadVersion = "9.5.21-3";
-                        break;
-                    }
-                    break;
-                  case Linux:
-                  case OS_X:
-                    break;
-                  default:
-                    throw new IllegalArgumentException(
-                      "32 bit supported only on Windows, MacOS, Linux, platform is "
-                        + distribution.platform());
-                }
-                break;
-              case B64:
-                switch (distribution.platform().operatingSystem ()) {
-                  case Linux:
-                    bitsize = "-x64";
-                    break;
-                  case Windows:
-                    bitsize = "-x64";
-                    // win x64 has different download paths
-                    // See https://github.com/yandex-qatools/postgresql-embedded/issues/109
-                    switch (downloadVersion) {
-                      case "19.0-1":
-                        downloadVersion = "19.0-2";
-                        break;
-                      case "18.7-1":
-                        downloadVersion = "18.7-2";
-                        break;
-                      case "17.12-1":
-                        downloadVersion = "17.12-2";
-                        break;
-                      case "16.16-1":
-                        downloadVersion = "16.16-2";
-                        break;
-                      case "15.20-1":
-                        downloadVersion = "15.20-2";
-                        break;
-                      case "14.25-1":
-                        downloadVersion = "14.25-2";
-                        break;
-                      case "10.1-1":
-                        downloadVersion = "10.1-2";
-                        break;
-                      case "9.6.6-1":
-                        downloadVersion = "9.6.6-2";
-                        break;
-                    }
-                    break;
-                  case OS_X:
-                    break;
-                  default:
-                    throw new IllegalArgumentException(
-                      "64 bit supported only on Linux and Windows, platform is "
-                        + distribution.platform());
-                }
-                break;
-              default:
-                throw new IllegalArgumentException("Unknown BitSize " + distribution.platform ().architecture ().bitSize ());
-            }
-
-            return "postgresql-" + downloadVersion + "-" + splatform + bitsize + "-binaries" + "." + sarchiveType;
-          }
-        };
+        return "postgresql-" + version + "-" + platform + architecture + "-binaries" + suffix;
     }
 }
