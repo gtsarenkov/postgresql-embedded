@@ -152,6 +152,24 @@ public class PackagePaths implements PackageResolver {
                     // win x64 has different download paths
                     // See https://github.com/yandex-qatools/postgresql-embedded/issues/109
                     switch (downloadVersion) {
+                      case "19.0-1":
+                        downloadVersion = "19.0-2";
+                        break;
+                      case "18.7-1":
+                        downloadVersion = "18.7-2";
+                        break;
+                      case "17.12-1":
+                        downloadVersion = "17.12-2";
+                        break;
+                      case "16.16-1":
+                        downloadVersion = "16.16-2";
+                        break;
+                      case "15.20-1":
+                        downloadVersion = "15.20-2";
+                        break;
+                      case "14.25-1":
+                        downloadVersion = "14.25-2";
+                        break;
                       case "10.1-1":
                         downloadVersion = "10.1-2";
                         break;

@@ -4,15 +4,21 @@ package ru.yandex.qatools.embed.postgresql.distribution;
  * PostgreSQL Version enum
  */
 public enum PostgreSQLVersion implements de.flapdoodle.embed.process.distribution.Version {
-    V18_1 ("18.1-1"),
-    V17_7 ("17.7-1"),
-    V16_11 ("16.11-1"),
+    V19_0 ("19.0-1"),
+    V18_7 ("18.7-1"),
+    @Deprecated V18_1 ("18.1-1"),
+    V17_12 ("17.12-1"),
+    @Deprecated V17_7 ("17.7-1"),
+    V16_16 ("16.16-1"),
+    @Deprecated V16_11 ("16.11-1"),
     @Deprecated V16_3 ("16.3-1"),
     @Deprecated V16_0 ("16.0-1"),
-    V15_15 ("15.15-1"),
+    V15_20 ("15.20-1"),
+    @Deprecated V15_15 ("15.15-1"),
     @Deprecated V15_7 ("15.7-1"),
     @Deprecated V15_4 ("15.4-1"),
-    V14_20 ("14.20-1"),
+    @Deprecated V14_25 ("14.25-1"),
+    @Deprecated V14_20 ("14.20-1"),
     @Deprecated V14_12 ("14.12-1"),
     @Deprecated V14_9 ("14.9-1"),
     /**
@@ -75,12 +81,13 @@ public enum PostgreSQLVersion implements de.flapdoodle.embed.process.distributio
         @Deprecated V11 (V11_21),
         @Deprecated V12 (V12_19),
         @Deprecated V13 (V13_23),
-        V14 (V14_20),
-        V15 (V15_15),
-        V16 (V16_11),
-        V17 (V17_7),
-        V18 (V18_1),
-        PRODUCTION (V17);
+        @Deprecated V14 (V14_25),
+        V15 (V15_20),
+        V16 (V16_16),
+        V17 (V17_12),
+        V18 (V18_7),
+        V19 (V19_0),
+        PRODUCTION (V18);
 
         private final de.flapdoodle.embed.process.distribution.Version _latest;
 

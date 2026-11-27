@@ -13,7 +13,7 @@ import static org.junit.Assert.assertThat;
 
 public class TestMultipleInstance {
 
-    public static final String POSTGRE_SQL_PRODUCTION = "PostgreSQL 17.";
+    public static final String POSTGRE_SQL_PRODUCTION = "PostgreSQL 18.";
 
     @Test
     public void itShouldAllowToRunTwoInstancesWithDifferentVersions() throws Exception {
@@ -45,14 +45,14 @@ public class TestMultipleInstance {
 
     @Test
     public void itShouldAllowToRunTwoInstancesAtSameTimeAndWithDifferentVersions() throws Exception {
-        final EmbeddedPostgres postgres0 = new EmbeddedPostgres(PostgreSQLVersion.Main.V17);
+        final EmbeddedPostgres postgres0 = new EmbeddedPostgres(PostgreSQLVersion.Main.V18);
         start(postgres0);
 
-        final EmbeddedPostgres postgres1 = new EmbeddedPostgres(PostgreSQLVersion.Main.V18);
+        final EmbeddedPostgres postgres1 = new EmbeddedPostgres(PostgreSQLVersion.Main.V19);
         start(postgres1);
 
-        checkVersion(postgres0, "PostgreSQL 17.");
-        checkVersion(postgres1, "PostgreSQL 18.");
+        checkVersion(postgres0, "PostgreSQL 18.");
+        checkVersion(postgres1, "PostgreSQL 19.");
 
         postgres0.stop();
         postgres1.stop();
