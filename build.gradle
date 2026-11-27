@@ -16,7 +16,7 @@ if (project == rootProject) {
   apply plugin: "io.github.ben-manes.versions"
 }
 
-group = "ru.yandex.qatools.embed"
+group = "io.github.test.embed"
 version = "${embedProcessVersion}-SNAPSHOT"
 
 configurations {

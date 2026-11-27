@@ -1,5 +1,5 @@
 # Embedded PostgreSQL Server
-[![Maven Central](https://maven-badges.herokuapp.com/maven-central/ru.yandex.qatools.embed/postgresql-embedded/badge.svg?style=flat)](https://maven-badges.herokuapp.com/maven-central/ru.yandex.qatools.embed/postgresql-embedded)
+[![Upstream Maven Central](https://maven-badges.herokuapp.com/maven-central/ru.yandex.qatools.embed/postgresql-embedded/badge.svg?style=flat)](https://maven-badges.herokuapp.com/maven-central/ru.yandex.qatools.embed/postgresql-embedded)
 [![Build status](https://travis-ci.org/yandex-qatools/postgresql-embedded.svg?branch=master)](https://travis-ci.org/yandex-qatools/postgresql-embedded/)
 [![Windows build status](https://ci.appveyor.com/api/projects/status/00ov87k6fe2euwvo?svg=true)](https://ci.appveyor.com/project/smecsia/postgresql-embedded)
 
@@ -14,6 +14,9 @@ The refactorings of the library was not backwards compatible, thus breaking chan
 ## Gradle build
 Use gradle to make Jar out of this repository. Maven's pom.xml is not updated (at least now).
 Version is extended with snapshot suffix but there is not binary distribution available. To use any project you need to compile it.
+
+This fork uses the Java package `io.github.test.embed.postgresql` and the artifact coordinates
+`io.github.test.embed:postgresql-embedded`. Build the artifact locally before using the dependency examples below.
 
 This version extends original library to fix some issues when running under Windows environments.
 It uses pg_ctl to start postgres (in order to be able to start from SYSTEM account, i.e. default when Jenkins is running as a service).
@@ -41,26 +44,30 @@ Please be advised that the main maintainer of this project has successfully migr
 Add the following dependency to your pom.xml:
 ```xml
 <dependency>
-    <groupId>ru.yandex.qatools.embed</groupId>
+    <groupId>io.github.test.embed</groupId>
     <artifactId>postgresql-embedded</artifactId>
-    <version>2.10</version>
+    <version>3.2.9-SNAPSHOT</version>
 </dependency>
 ```
 ### Gradle
 
 Add a line to build.gradle:
 ```groovy
-compile 'ru.yandex.qatools.embed:postgresql-embedded:2.10'
+testImplementation 'io.github.test.embed:postgresql-embedded:3.2.9-SNAPSHOT'
 ```
 
 ## Howto
 
 Here is the example of how to launch and use the embedded PostgreSQL instance
 ```java
+import io.github.test.embed.postgresql.EmbeddedPostgres;
+
+import static io.github.test.embed.postgresql.distribution.PostgreSQLVersion.Main.PRODUCTION;
+
 // starting Postgres
-final EmbeddedPostgres postgres = new EmbeddedPostgres(V9_6);
+final EmbeddedPostgres postgres = new EmbeddedPostgres(PRODUCTION);
 // predefined data directory
-// final EmbeddedPostgres postgres = new EmbeddedPostgres(V9_6, "/path/to/predefined/data/directory");
+// final EmbeddedPostgres postgres = new EmbeddedPostgres(PRODUCTION, "/path/to/predefined/data/directory");
 final String url = postgres.start("localhost", 5432, "dbName", "userName", "password");
 
 // connecting to a running Postgres and feeding up the database
@@ -108,7 +115,7 @@ Just configure your own `slf4j` appenders. Here is the example of typical `src/t
 log4j.rootLogger=DEBUG, stdout
 
 # reduce logging for postgresql-embedded
-log4j.logger.ru.yandex.qatools.embed=INFO
+log4j.logger.io.github.test.embed=INFO
 log4j.logger.de.flapdoodle.embed=INFO
 
 # Direct log messages to stdout

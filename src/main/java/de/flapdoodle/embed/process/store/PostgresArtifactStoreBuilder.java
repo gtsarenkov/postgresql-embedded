@@ -3,9 +3,9 @@ package de.flapdoodle.embed.process.store;
 import de.flapdoodle.embed.process.config.store.ImmutableDownloadConfig;
 import de.flapdoodle.embed.process.extract.UUIDTempNaming;
 import de.flapdoodle.embed.process.io.directories.Directory;
-import ru.yandex.qatools.embed.postgresql.Command;
-import ru.yandex.qatools.embed.postgresql.config.PostgresDownloadConfigBuilder;
-import ru.yandex.qatools.embed.postgresql.ext.SubdirTempDir;
+import io.github.test.embed.postgresql.Command;
+import io.github.test.embed.postgresql.config.PostgresDownloadConfigBuilder;
+import io.github.test.embed.postgresql.ext.SubdirTempDir;
 
 import java.util.function.Function;
 
