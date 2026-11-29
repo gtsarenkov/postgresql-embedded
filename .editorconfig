@@ -9,4 +9,8 @@ trim_trailing_whitespace=true
 
 [*.java]
 indent_size=4
-csharp_space_between_method_call_name_and_opening_parenthesis=false
+ij_java_catch_on_new_line=false
+ij_java_else_on_new_line=false
+ij_java_finally_on_new_line=false
+ij_java_space_before_method_call_parentheses=false
+ij_java_space_before_method_parentheses=false

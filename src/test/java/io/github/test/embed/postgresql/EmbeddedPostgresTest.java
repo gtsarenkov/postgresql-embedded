@@ -2,10 +2,11 @@ package io.github.test.embed.postgresql;
 
 import org.junit.After;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 import org.slf4j.bridge.SLF4JBridgeHandler;
 
-import java.nio.file.Paths;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
@@ -24,6 +25,9 @@ import static org.hamcrest.core.Is.is;
 import static org.junit.Assert.assertThat;
 
 public class EmbeddedPostgresTest {
+    @Rule
+    public TemporaryFolder temporary = new TemporaryFolder();
+
     static {
         // Force logback setup.
         org.slf4j.LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME);
@@ -95,7 +99,7 @@ public class EmbeddedPostgresTest {
 
     @Test
     public void itShouldWorkWithCachedRuntimeConfig() throws Exception {
-        final String url = postgres.start(cachedRuntimeConfig(Paths.get(System.getProperty("java.io.tmpdir"), "pgembed")));
+        final String url = postgres.start(cachedRuntimeConfig(temporary.getRoot().toPath()));
         ensurePostgresIsWorking(url);
     }
 

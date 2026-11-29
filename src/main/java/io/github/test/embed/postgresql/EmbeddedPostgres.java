@@ -102,10 +102,9 @@ public class EmbeddedPostgres implements AutoCloseable {
     }
 
     /**
-     * Initializes runtime configuration for cached directory.
-     * Reuses a complete installation if present; otherwise downloads and extracts into the cache.
+     * Reuses or unpacks PostgreSQL at the given installation root and retains the binaries.
      *
-     * @param cachedPath path where postgres is supposed to be extracted
+     * @param cachedPath PostgreSQL installation directory containing bin, lib and share
      * @return runtime configuration required for postgres to start
      */
     public static RuntimeConfig cachedRuntimeConfig(Path cachedPath) {

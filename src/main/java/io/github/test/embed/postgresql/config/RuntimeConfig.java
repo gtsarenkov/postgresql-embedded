@@ -5,7 +5,6 @@ import de.flapdoodle.embed.process.io.ProcessOutput;
 import de.flapdoodle.embed.process.io.progress.ProgressListener;
 import de.flapdoodle.embed.process.io.progress.StandardConsoleProgressListener;
 import de.flapdoodle.embed.process.runtime.CommandLinePostProcessor;
-import io.github.test.embed.postgresql.ext.SubdirTempDir;
 import io.github.test.embed.postgresql.store.PostgresArtifactStore;
 
 import java.nio.file.Path;
@@ -54,8 +53,8 @@ public final class RuntimeConfig {
         private ProcessOutput processOutput = ProcessOutput.namedConsole ("postgres");
         private CommandLinePostProcessor commandLinePostProcessor = (distribution, arguments) -> arguments;
         private boolean daemonProcess;
-        private Path binariesDirectory = SubdirTempDir.defaultInstance ().asPath ();
-        private Path downloadDirectory = Path.of (System.getProperty ("user.home"), ".embedpostgresql");
+        private Path binariesDirectory;
+        private Path downloadDirectory;
         private DownloadConfig downloadConfig = DownloadConfig.defaults ();
         private ProgressListener progressListener = new StandardConsoleProgressListener ();
         private boolean cacheBinaries;
@@ -75,13 +74,21 @@ public final class RuntimeConfig {
             return this;
         }
 
-        public Builder binariesDirectory (Path value) {
-            binariesDirectory = Objects.requireNonNull (value).toAbsolutePath ().normalize ();
+        /**
+         * Sets the PostgreSQL installation root containing bin, lib and share.
+         * The same root is used when unpacking an archive or reusing a complete installation.
+         * A pre-existing installation is always preserved.
+         */
+        public Builder binariesDirectory(Path value) {
+            binariesDirectory = Objects.requireNonNull(value).toAbsolutePath().normalize();
             return this;
         }
 
-        public Builder downloadDirectory (Path value) {
-            downloadDirectory = Objects.requireNonNull (value).toAbsolutePath ().normalize ();
+        /**
+         * Sets the directory for downloaded archives. The default is in the temporary workspace.
+         */
+        public Builder downloadDirectory(Path value) {
+            downloadDirectory = Objects.requireNonNull(value).toAbsolutePath().normalize();
             return this;
         }
 
@@ -96,9 +103,9 @@ public final class RuntimeConfig {
         }
 
         /**
-         * Retains newly extracted binaries for reuse. Pre-existing binaries are always preserved.
+         * Retains newly unpacked binaries after the last command releases them.
          */
-        public Builder cacheBinaries (boolean value) {
+        public Builder cacheBinaries(boolean value) {
             cacheBinaries = value;
             return this;
         }

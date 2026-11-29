@@ -30,18 +30,19 @@ public class PostgresArtifactStoreTest {
     public TemporaryFolder temporary = new TemporaryFolder ();
 
     @Test
-    public void existingInstallationIsReusedWithCachingEnabled () throws Exception {
-        Distribution distribution = distribution ();
-        Path binaries = temporary.newFolder ("binaries").toPath ();
-        writeInstallation (binaries, distribution);
-        Path downloads = temporary.getRoot ().toPath ().resolve ("downloads");
-        PostgresArtifactStore store = RuntimeConfig.builder ().binariesDirectory (binaries).downloadDirectory (downloads).cacheBinaries (true).build ().artifactStore ();
-        Path executable = binaries.resolve ("bin/" + executableName (Command.Postgres, distribution));
-        try (PreparedBinaries prepared = store.prepare (distribution, Command.Postgres)) {
-            assertEquals (executable, prepared.fileSet ().executable ());
+    public void configuredInstallationIgnoresNestedCache() throws Exception {
+        Distribution distribution = distribution();
+        Path binaries = temporary.newFolder("binaries").toPath();
+        writeInstallation(binaries, distribution);
+        writeInstallation(binaries.resolve("pgsql-" + distribution.version().asInDownloadPath()).resolve("pgsql"), distribution);
+        Path downloads = temporary.getRoot().toPath().resolve("downloads");
+        PostgresArtifactStore store = RuntimeConfig.builder().binariesDirectory(binaries).downloadDirectory(downloads).cacheBinaries(true).build().artifactStore();
+        Path executable = binaries.resolve("bin/" + executableName(Command.Postgres, distribution));
+        try (PreparedBinaries prepared = store.prepare(distribution, Command.Postgres)) {
+            assertEquals(executable, prepared.fileSet().executable());
         }
-        assertTrue (Files.exists (executable));
-        assertFalse (Files.exists (downloads));
+        assertTrue(Files.exists(executable));
+        assertFalse(Files.exists(downloads));
     }
 
     @Test
@@ -68,40 +69,56 @@ public class PostgresArtifactStoreTest {
     }
 
     @Test
-    public void missingBinariesDirectoryAcquiresAndRetainsCachedBinaries () throws Exception {
-        Distribution distribution = distribution ();
-        Path binaries = temporary.getRoot ().toPath ().resolve ("missing-binaries");
-        Path downloads = temporary.newFolder ("downloads").toPath ();
-        writeArchive (downloads, distribution, true);
-        PostgresArtifactStore store = RuntimeConfig.builder ().binariesDirectory (binaries).cacheBinaries (true).downloadDirectory (downloads).build ().artifactStore ();
-        Path executable = binaries.resolve ("pgsql-" + distribution.version ().asInDownloadPath ()).resolve ("pgsql/bin/" + executableName (Command.Postgres, distribution));
-        try (PreparedBinaries prepared = store.prepare (distribution, Command.Postgres)) {
-            assertEquals (executable, prepared.fileSet ().executable ());
-            assertTrue (Files.exists (executable));
+    public void configuredDirectoryRetainsNewBinariesWithCachingEnabled() throws Exception {
+        Distribution distribution = distribution();
+        Path binaries = temporary.getRoot().toPath().resolve("missing-binaries");
+        Path downloads = temporary.newFolder("downloads").toPath();
+        writeArchive(downloads, distribution, true);
+        PostgresArtifactStore store = RuntimeConfig.builder().binariesDirectory(binaries).downloadDirectory(downloads).cacheBinaries(true).build().artifactStore();
+        Path executable = binaries.resolve("bin/" + executableName(Command.Postgres, distribution));
+        try (PreparedBinaries prepared = store.prepare(distribution, Command.Postgres)) {
+            assertEquals(binaries, prepared.fileSet().baseDir());
+            assertEquals(executable, prepared.fileSet().executable());
+            assertTrue(Files.exists(executable));
         }
-        assertTrue (Files.exists (executable));
+        assertTrue(Files.exists(executable));
     }
 
     @Test
-    public void incompleteExistingInstallationIsPreservedDuringAcquisition () throws Exception {
-        Distribution distribution = distribution ();
-        Path installation = temporary.newFolder ("installation").toPath ();
-        writeInstallation (installation, distribution);
-        Path postgres = installation.resolve ("bin/" + executableName (Command.Postgres, distribution));
-        Files.writeString (postgres, "existing executable");
-        Files.delete (installation.resolve ("bin/" + executableName (Command.InitDb, distribution)));
-        Path downloads = temporary.newFolder ("downloads").toPath ();
-        writeArchive (downloads, distribution, true);
-        PostgresArtifactStore store = RuntimeConfig.builder ().binariesDirectory (installation).downloadDirectory (downloads).cacheBinaries (false).build ().artifactStore ();
-        Path extracted;
-        try (PreparedBinaries prepared = store.prepare (distribution, Command.Postgres)) {
-            extracted = prepared.fileSet ().baseDir ();
-            assertNotEquals (postgres, prepared.fileSet ().executable ());
-            assertTrue (Files.exists (prepared.fileSet ().executable ()));
+    public void configuredDirectoryDropsOnlyNewBinariesWhenCachingIsDisabled() throws Exception {
+        Distribution distribution = distribution();
+        Path binaries = temporary.newFolder("binaries").toPath();
+        Path downloads = temporary.newFolder("downloads").toPath();
+        writeArchive(downloads, distribution, true);
+        PostgresArtifactStore store = RuntimeConfig.builder().binariesDirectory(binaries).downloadDirectory(downloads).cacheBinaries(false).build().artifactStore();
+        Path marker = binaries.resolve("caller.txt");
+        Path executable = binaries.resolve("bin/" + executableName(Command.Postgres, distribution));
+        try (PreparedBinaries prepared = store.prepare(distribution, Command.Postgres)) {
+            assertEquals(executable, prepared.fileSet().executable());
+            assertTrue(Files.isRegularFile(executable));
+            Files.writeString(marker, "caller data");
         }
-        assertEquals ("existing executable", Files.readString (postgres));
-        assertFalse (Files.exists (installation.resolve ("bin/" + executableName (Command.InitDb, distribution))));
-        assertFalse (Files.exists (extracted));
+        assertFalse(Files.exists(executable));
+        assertEquals("caller data", Files.readString(marker));
+    }
+
+    @Test
+    public void incompleteInstallationDoesNotFallBackToNestedCache() throws Exception {
+        Distribution distribution = distribution();
+        Path installation = temporary.newFolder("installation").toPath();
+        writeInstallation(installation, distribution);
+        Path postgres = installation.resolve("bin/" + executableName(Command.Postgres, distribution));
+        Files.writeString(postgres, "existing executable");
+        Files.delete(installation.resolve("bin/" + executableName(Command.InitDb, distribution)));
+        Path nestedInstallation = installation.resolve("pgsql-" + distribution.version().asInDownloadPath()).resolve("pgsql");
+        writeInstallation(nestedInstallation, distribution);
+        Path downloads = temporary.getRoot().toPath().resolve("downloads");
+        PostgresArtifactStore store = RuntimeConfig.builder().binariesDirectory(installation).downloadDirectory(downloads).cacheBinaries(false).build().artifactStore();
+        assertThrows(IOException.class, () -> store.prepare(distribution, Command.Postgres));
+        assertEquals("existing executable", Files.readString(postgres));
+        assertFalse(Files.exists(installation.resolve("bin/" + executableName(Command.InitDb, distribution))));
+        assertTrue(Files.exists(nestedInstallation.resolve("share/postgres.bki")));
+        assertFalse(Files.exists(downloads));
     }
 
     private void writeInstallation (Path installation, Distribution distribution) throws IOException {
@@ -119,21 +136,20 @@ public class PostgresArtifactStoreTest {
     }
 
     @Test
-    public void temporaryBinariesSurviveUntilTheLastCommandCloses () throws Exception {
-        Distribution distribution = distribution ();
-        Path downloads = temporary.newFolder ("downloads").toPath ();
-        Path binaries = temporary.newFolder ("binaries").toPath ();
-        writeArchive (downloads, distribution, true);
-        PostgresArtifactStore store = RuntimeConfig.builder ().downloadDirectory (downloads).binariesDirectory (binaries).cacheBinaries (false).build ().artifactStore ();
-        PreparedBinaries server = store.prepare (distribution, Command.Postgres);
-        PreparedBinaries helper = store.prepare (distribution, Command.InitDb);
-        Path directory = helper.fileSet ().baseDir ();
-        server.close ();
-        assertTrue (Files.exists (helper.fileSet ().executable ()));
-        assertTrue (Files.exists (directory.resolve ("pgsql/share/postgres.bki")));
-        helper.close ();
-        helper.close ();
-        assertFalse (Files.exists (directory));
+    public void defaultTemporaryBinariesAreRemovedAfterTheLastCommand() throws Exception {
+        Distribution distribution = distribution();
+        Path downloads = temporary.newFolder("downloads").toPath();
+        writeArchive(downloads, distribution, true);
+        PostgresArtifactStore store = RuntimeConfig.builder().downloadDirectory(downloads).build().artifactStore();
+        Path binaries;
+        try (PreparedBinaries server = store.prepare(distribution, Command.Postgres); PreparedBinaries helper = store.prepare(distribution, Command.InitDb)) {
+            binaries = server.fileSet().baseDir();
+            assertEquals(binaries, helper.fileSet().baseDir());
+            server.close();
+            assertTrue(Files.exists(helper.fileSet().executable()));
+            assertTrue(Files.exists(binaries.resolve("share/postgres.bki")));
+        }
+        assertFalse(Files.exists(binaries));
     }
 
     @Test
@@ -159,7 +175,7 @@ public class PostgresArtifactStoreTest {
     }
 
     @Test
-    public void failedExtractionRemovesTemporaryBinaries () throws Exception {
+    public void failedExtractionLeavesConfiguredDirectoryEmpty() throws Exception {
         Distribution distribution = distribution ();
         Path downloads = temporary.newFolder ("downloads").toPath ();
         Path binaries = temporary.newFolder ("binaries").toPath ();

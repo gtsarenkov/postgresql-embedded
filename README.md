@@ -59,7 +59,7 @@ testImplementation 'io.github.test.embed:postgresql-embedded:5.0.0'
 ## Flapdoodle 5 migration
 
 Runtime settings now use `io.github.test.embed.postgresql.config.RuntimeConfig`.
-Configure cached binaries with `RuntimeConfig.builder().binariesDirectory(path).cacheBinaries(true).build()`.
+Keep automatically acquired binaries with `RuntimeConfig.builder().cacheBinaries(true).build()`.
 Use `downloadConfig` and `progressListener` on that builder to customize downloads.
 Start a configured server with `PostgresProcess.start(config, runtime)`.
 The generic starter/executable hierarchy and the implementations inside Flapdoodle packages have been removed.
@@ -73,18 +73,15 @@ To skip downloading and extracting a distribution, point the runtime at the inst
 ```java
 RuntimeConfig runtime = RuntimeConfig.builder()
     .binariesDirectory(Path.of("/path/to/pgsql"))
-    .cacheBinaries(true)
     .build();
 ```
 
-`binariesDirectory` is the only location setting for binaries.
-A complete installation is reused in place, without downloading or extracting. Lookup order is `pgsql-<version>/pgsql`, `pgsql`, then the configured directory itself.
-If no complete installation exists, the library downloads and extracts the requested distribution.
-`cacheBinaries(true)` retains newly extracted binaries for later runs; `false` removes newly created temporary binaries after their last command stops.
-Existing installations are reused and preserved with either cache setting.
-The version in `PostgresConfig` selects the versioned cache and archive. A direct installation uses its installed server version.
+`binariesDirectory` names the installation root. A complete installation is reused directly. For a missing or empty directory, the archive is unpacked so that `bin`, `lib` and `share` are directly inside the configured root. An incomplete, nonempty directory causes an error.
+Set `cacheBinaries(true)` to keep newly unpacked binaries after shutdown, including when unpacking into a configured `binariesDirectory`. By default, the library removes binaries it unpacked after the last command stops. It always preserves pre-existing installations.
 `EmbeddedPostgres.cachedRuntimeConfig(path)` provides the equivalent configuration for the convenience facade.
-Database data and log locations remain independent of the installation directory.
+Use `downloadDirectory` to set the archive cache location. The default is the `downloads` directory in the temporary workspace.
+Set the PostgreSQL data directory with `new AbstractPostgresConfig.Storage(databaseName, dataDirectory)`. The library keeps a supplied data path. Omitting the path creates a temporary directory and enables cleanup after shutdown. Use `new AbstractPostgresConfig.Storage(databaseName, dataDirectory, temporary)` to override the existing `isTmpDir()` flag for either kind of directory.
+Within a JVM, starts are coordinated by the normalized absolute data path. A competing start fails while that path is in use, including during initialization and cleanup. Coordinate reuse between separate JVMs outside the library.
 
 Inventory fixtures use `<ROOT_PROJECT>/../ExternalTools/src/postgres/pgsql` by default. Override the path with the JVM system property `PG_ROOT`.
 Gradle forwards `-DPG_ROOT=...` to test JVMs; relative overrides are resolved against the Gradle root project.

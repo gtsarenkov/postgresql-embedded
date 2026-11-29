@@ -171,14 +171,22 @@ public abstract class AbstractPostgresConfig<C extends AbstractPostgresConfig<?>
         }
 
         public Storage(String dbName, String databaseDir) throws IOException {
+            this(dbName, databaseDir, isEmpty(databaseDir));
+        }
+
+        /**
+         * Controls whether to delete the data directory after the server releases it.
+         * Enable cleanup only for a disposable database cluster.
+         */
+        // @author AI
+        public Storage(String dbName, String databaseDir, boolean temporary) throws IOException {
             this.dbName = dbName;
+            isTmpDir = temporary;
             // TODO: database directory must be created by initdb process to avoid permission clash under windows.
             if (isEmpty(databaseDir)) {
-                isTmpDir = true;
                 dbDir = Files.createTempDirectory(SubdirTempDir.defaultInstance().asPath(), "db-content-").toFile();
             } else {
                 dbDir = Files.createDirectories(java.nio.file.Path.of(databaseDir)).toFile();
-                isTmpDir = false;
             }
         }
 
@@ -186,6 +194,9 @@ public abstract class AbstractPostgresConfig<C extends AbstractPostgresConfig<?>
             return dbDir;
         }
 
+        /**
+         * Marks the data directory for cleanup after the embedded server releases it.
+         */
         public boolean isTmpDir() {
             return isTmpDir;
         }

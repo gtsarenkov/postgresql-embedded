@@ -21,8 +21,11 @@ import org.slf4j.LoggerFactory;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URL;
+import java.nio.file.DirectoryNotEmptyException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -42,34 +45,35 @@ import java.util.stream.Stream;
 public final class PostgresArtifactStore {
     private static final Logger logger = LoggerFactory.getLogger (PostgresArtifactStore.class);
     private static final Map<Path, Object> locks = new ConcurrentHashMap<> ();
+    private static final Map<Path, CachedBinaries> activeInstallations = new ConcurrentHashMap<>();
     private final Path downloadDirectory;
     private final Path binariesDirectory;
     private final DownloadConfig downloadConfig;
     private final ProgressListener progressListener;
     private final boolean cacheBinaries;
-    private final Map<String, CachedBinaries> distributions = new HashMap<> ();
+    private final Map<String, Path> temporaryInstallations = new HashMap<>();
 
-    public PostgresArtifactStore (Path downloadDirectory, Path binariesDirectory, DownloadConfig downloadConfig, ProgressListener progressListener, boolean cacheBinaries) {
-        this.downloadDirectory = downloadDirectory.toAbsolutePath ().normalize ();
-        this.binariesDirectory = binariesDirectory.toAbsolutePath ().normalize ();
+    public PostgresArtifactStore(Path downloadDirectory, Path binariesDirectory, DownloadConfig downloadConfig, ProgressListener progressListener, boolean cacheBinaries) {
+        this.downloadDirectory = downloadDirectory == null ? null : downloadDirectory.toAbsolutePath().normalize();
+        this.binariesDirectory = binariesDirectory == null ? null : binariesDirectory.toAbsolutePath().normalize();
         this.downloadConfig = downloadConfig;
         this.progressListener = progressListener;
         this.cacheBinaries = cacheBinaries;
     }
 
-    public Path archiveFor (Distribution distribution) throws IOException {
-        Files.createDirectories (downloadDirectory);
-        Package pack = new PackagePaths (Command.Postgres).packageFor (distribution);
-        URL url = URI.create (pack.url ()).toURL ();
-        Path legacyArchive = downloadDirectory.resolve (Path.of (url.getPath ()).getFileName ());
+    public Path archiveFor(Distribution distribution) throws IOException {
+        Path archiveDirectory = downloadDirectory == null ? SubdirTempDir.defaultInstance().asPath().resolve("downloads") : downloadDirectory;
+        Files.createDirectories(archiveDirectory);
+        Package pack = new PackagePaths(Command.Postgres).packageFor(distribution);
+        URL url = URI.create(pack.url()).toURL();
+        Path legacyArchive = archiveDirectory.resolve(Path.of(url.getPath()).getFileName());
         Path archive;
 
-        synchronized (locks.computeIfAbsent (legacyArchive, (Path ignored) -> new Object ())) {
-            if (Files.isRegularFile (legacyArchive) && Files.size (legacyArchive) > 0) {
+        synchronized (locks.computeIfAbsent(legacyArchive, (Path ignored) -> new Object())) {
+            if (Files.isRegularFile(legacyArchive) && Files.size(legacyArchive) > 0) {
                 archive = legacyArchive;
-            }
-            else {
-                DownloadCache cache = new LocalDownloadCache (downloadDirectory.resolve ("archives"));
+            } else {
+                DownloadCache cache = new LocalDownloadCache(archiveDirectory.resolve("archives"));
                 Optional<Path> cached = cache.archiveFor (url, pack.archiveType ());
                 if (cached.isPresent ()) {
                     archive = cached.get ();
@@ -94,94 +98,134 @@ public final class PostgresArtifactStore {
         return archive;
     }
 
-    public synchronized PreparedBinaries prepare (Distribution distribution, Command command) throws IOException {
-        String key = distribution.version ().asInDownloadPath ();
-        CachedBinaries cached = distributions.get (key);
-        if (cached == null) {
-            Path installation = findInstallation (distribution);
-            Path base = installation == null || installation.equals (binariesDirectory) ? binariesDirectory : installation.getParent ();
-            boolean temporary = false;
-            if (installation == null) {
-                Files.createDirectories (binariesDirectory);
-                base = cacheBinaries ? binariesDirectory.resolve ("pgsql-" + key).normalize () : Files.createTempDirectory (binariesDirectory, "pgsql-" + key + "-");
-                temporary = !cacheBinaries;
-                if (!base.startsWith (binariesDirectory)) {
-                    throw new IOException ("PostgreSQL extraction path escapes the configured directory");
+    public synchronized PreparedBinaries prepare(Distribution distribution, Command command) throws IOException {
+        Path installation = installationDirectory(distribution.version().asInDownloadPath());
+        ExtractedFileSet fileSet;
+        synchronized (locks.computeIfAbsent(installation, (Path ignored) -> new Object())) {
+            CachedBinaries cached = activeInstallations.get(installation);
+            if (cached == null) {
+                cached = prepareInstallation(installation, distribution, command);
+                activeInstallations.put(installation, cached);
+            }
+            Path executable = installation.resolve("bin/" + executableName(command, distribution));
+            fileSet = ExtractedFileSet.builder(installation)
+                                      .executable(executable)
+                                      .addAllLibraryFiles(cached.files.stream().filter((Path path) -> !path.equals(executable)).toList())
+                                      .build();
+            cached.references++;
+        }
+
+        return new PreparedBinaries(fileSet, () -> release(installation));
+    }
+
+    private Path installationDirectory(String key) throws IOException {
+        Path installation = binariesDirectory;
+        if (installation == null) {
+            Path root = Files.createDirectories(SubdirTempDir.defaultInstance().asPath().toAbsolutePath().normalize().resolve("binaries"));
+            if (cacheBinaries) {
+                installation = root.resolve("pgsql-" + key).normalize();
+                if (!root.equals(installation.getParent())) {
+                    throw new IOException("Invalid PostgreSQL extraction directory for version " + key);
+                }
+            } else {
+                installation = temporaryInstallations.get(key);
+                if (installation == null || !Files.isDirectory(installation)) {
+                    installation = Files.createTempDirectory(root, "pgsql-" + key + "-");
+                    temporaryInstallations.put(key, installation);
                 }
             }
-            try {
-                synchronized (locks.computeIfAbsent (base, (Path ignored) -> new Object ())) {
-                    if (installation == null) {
-                        installation = base.resolve ("pgsql");
-                    }
-                    if (!completeDistribution (installation, distribution)) {
-                        Path archive = archiveFor (distribution);
-                        PostgresArchiveExtractor.extract (archive, base, new PackagePaths (command).archiveType (distribution));
-                    }
-                    if (!completeDistribution (installation, distribution)) {
-                        throw new IOException ("PostgreSQL archive is missing required binaries or shared data");
-                    }
-                    Set<Path> files = new LinkedHashSet<> ();
-                    for (String subdirectory : List.of ("bin", "lib", "share")) {
-                        try (Stream<Path> paths = Files.walk (installation.resolve (subdirectory))) {
-                            paths.filter ((Path path) -> Files.isRegularFile (path)).sorted ().forEach (files::add);
+        }
+
+        return installation;
+    }
+
+    private CachedBinaries prepareInstallation(Path installation, Distribution distribution, Command command) throws IOException {
+        List<Path> installedEntries = new ArrayList<>();
+        boolean ownsDirectory = binariesDirectory == null && !cacheBinaries;
+        try {
+            if (!completeDistribution(installation, distribution)) {
+                if (Files.exists(installation, LinkOption.NOFOLLOW_LINKS)) {
+                    try (Stream<Path> entries = Files.list(installation)) {
+                        if (entries.findAny().isPresent()) {
+                            throw new IOException("PostgreSQL installation is incomplete at " + installation + ". Use an empty directory or a complete installation.");
                         }
                     }
-                    cached = new CachedBinaries (base, installation, files, temporary);
-                    distributions.put (key, cached);
+                } else {
+                    Files.createDirectories(installation.getParent());
+                    Files.createDirectory(installation);
+                    ownsDirectory = true;
                 }
+                unpack(installation, distribution, command, installedEntries);
             }
-            catch (IOException | RuntimeException e) {
-                if (temporary) {
-                    try {
-                        FileUtils.deleteDirectory (base.toFile ());
-                    }
-                    catch (IOException cleanupFailure) {
-                        e.addSuppressed (cleanupFailure);
-                    }
-                }
-                throw e;
-            }
-        }
-        Path executable = cached.installation.resolve ("bin/" + executableName (command, distribution));
-        ExtractedFileSet fileSet = ExtractedFileSet.builder (cached.directory)
-                                                   .executable (executable)
-                                                   .addAllLibraryFiles (cached.files.stream ().filter ((Path path) -> !path.equals (executable)).toList ())
-                                                   .build ();
-        cached.references++;
 
-        return new PreparedBinaries (fileSet, () -> release (key));
+            Set<Path> files = new LinkedHashSet<>();
+            for (String subdirectory : List.of("bin", "lib", "share")) {
+                try (Stream<Path> paths = Files.walk(installation.resolve(subdirectory))) {
+                    paths.filter((Path path) -> Files.isRegularFile(path)).sorted().forEach(files::add);
+                }
+            }
+            return new CachedBinaries(files, cacheBinaries ? List.of() : installedEntries, !cacheBinaries && ownsDirectory);
+        } catch (IOException | RuntimeException e) {
+            try {
+                removeInstalledEntries(installation, installedEntries, ownsDirectory);
+            } catch (IOException cleanupFailure) {
+                e.addSuppressed(cleanupFailure);
+            }
+            throw e;
+        }
     }
 
-    private synchronized void release (String key) {
-        CachedBinaries cached = distributions.get (key);
-        if (cached != null) {
-            cached.references--;
-            if (cached.temporary && cached.references == 0) {
-                distributions.remove (key);
+    private void unpack(Path installation, Distribution distribution, Command command, List<Path> installedEntries) throws IOException {
+        Path archive = archiveFor(distribution);
+        Path staging = Files.createTempDirectory(installation, ".extracting-");
+        try {
+            PostgresArchiveExtractor.extract(archive, staging, new PackagePaths(command).archiveType(distribution));
+            Path extracted = staging.resolve("pgsql");
+            if (!completeDistribution(extracted, distribution)) {
+                throw new IOException("PostgreSQL archive is missing required binaries or shared data");
+            }
+            // Validate the archive before moving its installation into the caller's directory.
+            try (Stream<Path> entries = Files.list(extracted)) {
+                for (Path entry : entries.toList()) {
+                    Path target = installation.resolve(entry.getFileName());
+                    Files.move(entry, target);
+                    installedEntries.add(target);
+                }
+            }
+        } finally {
+            FileUtils.deleteDirectory(staging.toFile());
+        }
+    }
+
+    private static void release(Path installation) {
+        synchronized (locks.get(installation)) {
+            CachedBinaries cached = activeInstallations.get(installation);
+            if (--cached.references == 0) {
+                activeInstallations.remove(installation);
                 try {
-                    if (!cached.directory.startsWith (binariesDirectory) || cached.directory.equals (binariesDirectory)) {
-                        throw new IOException ("Refusing to remove a directory outside the temporary binaries directory");
-                    }
-                    FileUtils.deleteDirectory (cached.directory.toFile ());
-                }
-                catch (IOException e) {
-                    logger.warn ("Cannot remove temporary PostgreSQL binaries at {}", cached.directory, e);
+                    removeInstalledEntries(installation, cached.temporaryEntries, cached.removeDirectory);
+                } catch (IOException e) {
+                    logger.warn("Cannot remove temporary PostgreSQL binaries at {}", installation, e);
                 }
             }
         }
     }
 
-    private Path findInstallation (Distribution distribution) {
-        String key = distribution.version ().asInDownloadPath ();
-        Path result = null;
-        for (Path candidate : List.of (binariesDirectory.resolve ("pgsql-" + key).resolve ("pgsql"), binariesDirectory.resolve ("pgsql"), binariesDirectory)) {
-            if (result == null && completeDistribution (candidate, distribution)) {
-                result = candidate;
+    private static void removeInstalledEntries(Path installation, List<Path> installedEntries, boolean removeDirectory) throws IOException {
+        for (Path entry : installedEntries) {
+            if (Files.isDirectory(entry, LinkOption.NOFOLLOW_LINKS)) {
+                FileUtils.deleteDirectory(entry.toFile());
+            } else {
+                Files.deleteIfExists(entry);
             }
         }
-
-        return result;
+        if (removeDirectory) {
+            try {
+                Files.deleteIfExists(installation);
+            } catch (DirectoryNotEmptyException ignored) {
+                // Leave any files added by the caller in place.
+            }
+        }
     }
 
     private static boolean completeDistribution (Path base, Distribution distribution) {
@@ -198,17 +242,15 @@ public final class PostgresArtifactStore {
     }
 
     private static final class CachedBinaries {
-        private final Path directory;
-        private final Path installation;
         private final Set<Path> files;
-        private final boolean temporary;
+        private final List<Path> temporaryEntries;
+        private final boolean removeDirectory;
         private int references;
 
-        private CachedBinaries (Path directory, Path installation, Set<Path> files, boolean temporary) {
-            this.directory = directory;
-            this.installation = installation;
+        private CachedBinaries(Set<Path> files, List<Path> temporaryEntries, boolean removeDirectory) {
             this.files = files;
-            this.temporary = temporary;
+            this.temporaryEntries = temporaryEntries;
+            this.removeDirectory = removeDirectory;
         }
     }
 

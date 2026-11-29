@@ -191,6 +191,15 @@ final class PostgresCommand implements RunningProcess, AutoCloseable {
         return processHandle != null && processHandle.isAlive ();
     }
 
+    void afterExit(Runnable action) {
+        ProcessHandle handle = processHandle;
+        if (handle != null && handle.isAlive()) {
+            handle.onExit().thenRun(action);
+        } else {
+            action.run();
+        }
+    }
+
     void serverPid (long pid) {
         processHandle = ProcessHandle.of (pid).orElse (null);
     }

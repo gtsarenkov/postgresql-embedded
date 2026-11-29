@@ -13,7 +13,9 @@ import org.slf4j.Logger;
 import java.io.File;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.file.DirectoryNotEmptyException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -21,9 +23,11 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
-import java.util.concurrent.TimeUnit;
 import java.util.List;
 import java.util.Properties;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 
 import static io.github.test.embed.postgresql.Command.*;
 import static java.util.Arrays.asList;
@@ -35,39 +39,47 @@ import static org.slf4j.LoggerFactory.getLogger;
 public final class PostgresProcess implements RunningProcess, AutoCloseable {
     private static final int DEFAULT_CMD_TIMEOUT = 20000;
     private static final Logger logger = getLogger (PostgresProcess.class);
+    private static final Set<Path> claimedDataDirectories = ConcurrentHashMap.newKeySet();
     private final RuntimeConfig runtimeConfig;
     private final PostgresConfig config;
+    private final Path dataDirectoryKey;
     private PostgresCommand process;
     private Thread shutdownHook;
     private boolean stopped;
     private boolean ownsDataDirectory;
     private volatile boolean processReady;
 
-    private PostgresProcess (PostgresConfig config, RuntimeConfig runtimeConfig) {
+    private PostgresProcess(PostgresConfig config, RuntimeConfig runtimeConfig, Path dataDirectoryKey) {
         this.config = config;
         this.runtimeConfig = runtimeConfig;
+        this.dataDirectoryKey = dataDirectoryKey;
     }
 
     // @author AI
-    public static PostgresProcess start (PostgresConfig config, RuntimeConfig runtime) throws IOException {
-        PostgresProcess server = new PostgresProcess (config, runtime);
-        Command command = "pg_ctl".equals (config.supportConfig ().name ()) ? PgCtl : Postgres;
-        Distribution distribution = Distribution.detectFor (CommonOS.list (), config.version ());
-        try (PreparedBinaries startupBinaries = runtime.artifactStore ().prepare (distribution, command)) {
-            server.initialize ();
-            server.process = PostgresCommand.start (command, config, runtime, server.serverArguments (), true);
-            server.awaitReady ();
-            if (runtime.isDaemonProcess ()) {
-                server.shutdownHook = new Thread (server::stop, "postgresql-shutdown");
-                Runtime.getRuntime ().addShutdownHook (server.shutdownHook);
-            }
+    public static PostgresProcess start(PostgresConfig config, RuntimeConfig runtime) throws IOException {
+        Path dataDirectoryKey = config.storage().dbDir().toPath().toAbsolutePath().normalize();
+        PostgresProcess server = new PostgresProcess(config, runtime, dataDirectoryKey);
+        if (!claimedDataDirectories.add(dataDirectoryKey)) {
+            throw new IOException("A PostgreSQL instance in this JVM already claims the data directory: " + dataDirectoryKey);
         }
-        catch (IOException | RuntimeException e) {
-            try {
-                server.stop ();
+        try {
+            Command command = "pg_ctl".equals(config.supportConfig().name()) ? PgCtl : Postgres;
+            Distribution distribution = Distribution.detectFor(CommonOS.list(), config.version());
+            try (PreparedBinaries startupBinaries = runtime.artifactStore().prepare(distribution, command)) {
+                server.initialize();
+                server.process = PostgresCommand.start(command, config, runtime, server.serverArguments(), true);
+                server.awaitReady();
+                server.ownsDataDirectory = true;
+                if (runtime.isDaemonProcess()) {
+                    server.shutdownHook = new Thread(server::stop, "postgresql-shutdown");
+                    Runtime.getRuntime().addShutdownHook(server.shutdownHook);
+                }
             }
-            catch (RuntimeException cleanupFailure) {
-                e.addSuppressed (cleanupFailure);
+        } catch (IOException | RuntimeException | Error e) {
+            try {
+                server.stop();
+            } catch (RuntimeException | Error cleanupFailure) {
+                e.addSuppressed(cleanupFailure);
             }
             throw e;
         }
@@ -135,15 +147,20 @@ public final class PostgresProcess implements RunningProcess, AutoCloseable {
                     if (process != null) {
                         exitCode = process.stop ();
                     }
-                }
-                finally {
-                    deleteTempFiles ();
-                    if (shutdownHook != null && Thread.currentThread () != shutdownHook) {
-                        try {
-                            Runtime.getRuntime ().removeShutdownHook (shutdownHook);
+                } finally {
+                    try {
+                        if (process == null) {
+                            cleanAndReleaseDataDirectory();
+                        } else {
+                            process.afterExit(this::cleanAndReleaseDataDirectory);
                         }
-                        catch (IllegalStateException e) {
-                            // Shutdown has already started.
+                    } finally {
+                        if (shutdownHook != null && Thread.currentThread() != shutdownHook) {
+                            try {
+                                Runtime.getRuntime().removeShutdownHook(shutdownHook);
+                            } catch (IllegalStateException e) {
+                                // Shutdown has already started.
+                            }
                         }
                     }
                 }
@@ -159,27 +176,24 @@ public final class PostgresProcess implements RunningProcess, AutoCloseable {
         stop ();
     }
 
-    private void initialize () throws IOException {
-        Path databaseDirectory = getConfig ().storage ().dbDir ().toPath ();
-        if (Files.exists (databaseDirectory)) {
-            Path postgresPid = databaseDirectory.resolve ("postmaster.pid");
-            if (Files.isRegularFile (postgresPid)) {
-                long pid = readPostgresPid (postgresPid);
-                if (pid > 0 && ProcessHandle.of (pid).map (ProcessHandle::isAlive).orElse (false)) {
-                    throw new IOException ("A PostgreSQL process already owns the database directory");
-                }
+    private void initialize() throws IOException {
+        Path databaseDirectory = getConfig().storage().dbDir().toPath();
+        if (Files.exists(databaseDirectory)) {
+            if (hasRunningPostmaster(databaseDirectory)) {
+                throw new IOException("A PostgreSQL process already owns the database directory");
             }
             boolean empty;
-            try (java.util.stream.Stream<Path> contents = Files.list (databaseDirectory)) {
-                empty = contents.findAny ().isEmpty ();
+            try (java.util.stream.Stream<Path> contents = Files.list(databaseDirectory)) {
+                empty = contents.findAny().isEmpty();
             }
             if (empty) {
-                Files.delete (databaseDirectory);
+                Files.delete(databaseDirectory);
             }
         }
-        ownsDataDirectory = true;
-        if (!Files.exists (databaseDirectory)) {
-            runCommand (getConfig (), runtimeConfig, InitDb, getConfig ().timeout ().startupTimeout ());
+        // Preserve a pre-existing cluster if startup fails before the server is ready.
+        if (!Files.exists(databaseDirectory)) {
+            ownsDataDirectory = true;
+            runCommand(getConfig(), runtimeConfig, InitDb, getConfig().timeout().startupTimeout());
         }
     }
 
@@ -201,15 +215,42 @@ public final class PostgresProcess implements RunningProcess, AutoCloseable {
         return arguments;
     }
 
-    private void deleteTempFiles () {
-        if (ownsDataDirectory && getConfig ().storage ().isTmpDir () && !isProcessRunning ()) {
+    private void cleanDataDirectory() {
+        if (config.storage().isTmpDir()) {
+            Path directory = config.storage().dbDir().toPath();
             try {
-                FileUtils.deleteDirectory (getConfig ().storage ().dbDir ());
-            }
-            catch (IOException e) {
-                logger.warn ("Could not delete temporary PostgreSQL data directory", e);
+                if (ownsDataDirectory) {
+                    if (!hasRunningPostmaster(directory)) {
+                        FileUtils.deleteDirectory(directory.toFile());
+                    }
+                } else if (Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) {
+                    try {
+                        Files.deleteIfExists(directory);
+                    } catch (DirectoryNotEmptyException ignored) {
+                        // Failed startup may remove an unused empty directory, never an existing cluster.
+                    }
+                }
+            } catch (IOException e) {
+                logger.warn("Could not delete PostgreSQL data directory", e);
             }
         }
+    }
+
+    // @author AI
+    private void cleanAndReleaseDataDirectory() {
+        try {
+            cleanDataDirectory();
+        } finally {
+            claimedDataDirectories.remove(dataDirectoryKey);
+        }
+    }
+
+    // @author AI
+    private static boolean hasRunningPostmaster(Path directory) throws IOException {
+        Path pidFile = directory.resolve("postmaster.pid");
+        long pid = Files.isRegularFile(pidFile) ? readPostgresPid(pidFile) : -1;
+
+        return pid > 0 && ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false);
     }
 
     private void awaitReady () throws IOException {
